@@ -28,6 +28,9 @@ scripts/tripwire
 scripts/test-tripwire.sh
 scripts/md-outline
 scripts/test-md-outline.sh
+scripts/obsidian-skills
+scripts/obsidian-skills.lock.json
+scripts/test-obsidian-skills.sh
 engine.manifest
 templates/skills/discover/skill.md.tmpl
 templates/skills/maintain/skill.md.tmpl

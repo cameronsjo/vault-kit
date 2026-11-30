@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Vendor Obsidian's official Agent Skills into skills/, pinned to one upstream commit.
+
+    scripts/obsidian-skills                     copy the pinned commit's skills into skills/
+    scripts/obsidian-skills --check             verify skills/ against the lock, offline
+    scripts/obsidian-skills --ref <tag> --commit <sha>
+                                                move the pin, then copy
+    --source <git-url-or-path>                  fetch from a mirror; the lock keeps its source
+
+The pin lives in scripts/obsidian-skills.lock.json: the source repository, the tag, the
+full commit id it must resolve to, and the SHA-256 of every file this script wrote. The
+upstream repository is obsidianmd/obsidian-skills (MIT); each skill directory gets a copy
+of its LICENSE.
+
+Two changes from upstream, both mechanical: upper-case reference file names become
+lower-case kebab-case (FUNCTIONS_REFERENCE.md -> functions-reference.md), because
+make check requires kebab-case names under skills/, and every mention of an old name in
+that skill's text is rewritten to the new one. Nothing else in a skill is edited.
+
+The copy fetches only the pinned commit into a temporary clone, refuses a commit that
+does not match the lock, copies regular files only, and runs nothing from the fetched
+tree. A copy removes files it wrote before that the new pin no longer produces; it never
+touches a file the lock does not list. Install a vendored skill for a harness with
+`scripts/install-discovery --skills --include <skill>`.
+
+--check passes when the vault has none of the vendored skills yet (an instance that
+received this script from an engine update), and prints how to add them.
+
+Exit codes: 0 done or in sync; 1 --check found drift; 2 usage error or refusal;
+3 the source could not be fetched.
+"""
+import sys
+sys.dont_write_bytecode = True
+import vaultconf  # toolchain preflight; must precede everything else
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import subprocess
+import tempfile
+
+ROOT = vaultconf.ROOT
+LOCK = ROOT / "scripts" / "obsidian-skills.lock.json"
+SKILLS = ROOT / "skills"
+COMMIT_RE = vaultconf.COMMIT_RE
+NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+# The tag names a release; the commit is what the copy trusts.
+REF_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def refuse(message, code=2):
+    print(f"obsidian-skills: {message}", file=sys.stderr)
+    raise SystemExit(code)
+
+
+def load_lock():
+    try:
+        lock = json.loads(LOCK.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        refuse(f"cannot read {LOCK.relative_to(ROOT)}: {error}")
+    for key in ("source", "ref", "commit", "subdir", "files"):
+        if key not in lock:
+            refuse(f"{LOCK.relative_to(ROOT)} has no {key!r}")
+    if not COMMIT_RE.fullmatch(lock["commit"]):
+        refuse(f"{LOCK.relative_to(ROOT)}: commit must be a full commit id")
+    for rel in lock["files"]:
+        safe_rel(rel)
+    return lock
+
+
+def safe_rel(rel):
+    """A lock or copy path: skills/<kebab>/... with no '..', absolute part, or odd name."""
+    parts = PurePosixPath(rel).parts
+    if (len(parts) < 3 or parts[0] != "skills" or not NAME_RE.fullmatch(parts[1])
+            or any(p in ("", ".", "..") for p in parts) or PurePosixPath(rel).is_absolute()):
+        refuse(f"unsafe path in the lock or the fetched tree: {rel!r}")
+    return Path(*parts)
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def kebab(name):
+    """FUNCTIONS_REFERENCE.md -> functions-reference.md; already-valid names are unchanged."""
+    stem, dot, ext = name.rpartition(".")
+    if not dot:
+        stem, ext = name, ""
+    new = re.sub(r"[^a-z0-9]+", "-", stem.lower()).strip("-")
+    return new + (f".{ext.lower()}" if ext else "")
+
+
+def fetch(source, commit, dest):
+    """Fetch exactly commit from source into dest; return True on success."""
+    git = ["git", "-C", str(dest), "-c", "advice.detachedHead=false",
+           "-c", "maintenance.auto=false", "-c", "gc.auto=0"]
+    steps = [["git", "init", "--quiet", str(dest)],
+             git + ["fetch", "--quiet", "--depth", "1", "--no-tags", source, commit],
+             git + ["checkout", "--quiet", "FETCH_HEAD"]]
+    for step in steps:
+        if subprocess.run(step, stdin=subprocess.DEVNULL).returncode != 0:
+            return False
+    head = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    if head != commit:
+        refuse(f"fetched commit {head or '(none)'} is not the pinned {commit}")
+    return True
+
+
+def resolve_ref(source, ref):
+    """The commit a tag names on the source (peeled), or None."""
+    out = subprocess.run(["git", "ls-remote", source, f"refs/tags/{ref}", f"refs/tags/{ref}^{{}}"],
+                         capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    if out.returncode != 0:
+        return None
+    found = dict(line.split("\t")[::-1] for line in out.stdout.splitlines() if "\t" in line)
+    return (found.get(f"refs/tags/{ref}^{{}}") or found.get(f"refs/tags/{ref}") or "").strip() or None
+
+
+def plan_copy(tree, subdir):
+    """{skills/<skill>/<path>: bytes} for every skill under tree/subdir, renamed and rewritten."""
+    base = tree / subdir
+    license_path = tree / "LICENSE"
+    if not base.is_dir() or base.is_symlink():
+        refuse(f"no {subdir}/ directory in the fetched tree")
+    if not license_path.is_file() or license_path.is_symlink():
+        refuse("no LICENSE file at the root of the fetched tree")
+    license_text = license_path.read_bytes()
+    out = {}
+    skills = sorted(p for p in base.iterdir() if p.is_dir() and not p.is_symlink())
+    if not skills:
+        refuse(f"no skill directories under {subdir}/")
+    for skill in skills:
+        if not NAME_RE.fullmatch(skill.name) or not (skill / "SKILL.md").is_file():
+            refuse(f"{subdir}/{skill.name}: not a kebab-case skill directory with a SKILL.md")
+        renames = {}
+        files = []
+        for path in sorted(skill.rglob("*")):
+            if path.is_symlink():
+                refuse(f"{path.relative_to(tree)}: symlinks are not copied")
+            if not path.is_file():
+                continue
+            rel = path.relative_to(skill)
+            new_parts = [kebab(p) if p != "SKILL.md" else p for p in rel.parts]
+            if new_parts != list(rel.parts):
+                renames[rel.name] = new_parts[-1]
+            files.append((path, PurePosixPath(*new_parts)))
+        for path, new_rel in files:
+            data = path.read_bytes()
+            if path.suffix == ".md":
+                text = data.decode("utf-8")
+                for old, new in renames.items():
+                    text = text.replace(old, new)
+                data = text.encode("utf-8")
+            out[str(PurePosixPath("skills", skill.name, new_rel))] = data
+        out[f"skills/{skill.name}/LICENSE"] = license_text
+    for rel in out:
+        safe_rel(rel)
+    if len({r.casefold() for r in out}) != len(out):
+        refuse("two vendored paths differ only in letter case")
+    return out
+
+
+def write_tree(planned, old_files):
+    changed = []
+    for rel, data in planned.items():
+        path = ROOT / safe_rel(rel)
+        vaultconf.refuse_symlink(ROOT, path)
+        if path.is_file() and path.read_bytes() == data:
+            continue
+        vaultconf.safe_write(ROOT, path, data.decode("utf-8"))
+        changed.append(f"wrote {rel}")
+    for rel in sorted(set(old_files) - set(planned)):
+        path = ROOT / safe_rel(rel)
+        vaultconf.refuse_symlink(ROOT, path)
+        if path.is_file():
+            path.unlink()
+            changed.append(f"removed {rel}")
+        parent = path.parent
+        while parent != SKILLS and parent.is_dir() and not any(parent.iterdir()):
+            parent.rmdir()
+            parent = parent.parent
+    return changed
+
+
+def check(lock):
+    files = lock["files"]
+    present = [rel for rel in files if (ROOT / safe_rel(rel)).exists()]
+    if not present:
+        print("obsidian-skills: not vendored in this vault; run scripts/obsidian-skills to add them")
+        return 0
+    errors = []
+    for rel, digest in sorted(files.items()):
+        path = ROOT / safe_rel(rel)
+        if path.is_symlink() or not path.is_file():
+            errors.append(f"{rel}: missing")
+        elif sha256(path.read_bytes()) != digest:
+            errors.append(f"{rel}: differs from the pinned copy")
+    for skill in sorted({PurePosixPath(rel).parts[1] for rel in files}):
+        for live in sorted((SKILLS / skill).rglob("*")):
+            rel = str(PurePosixPath(*live.relative_to(ROOT).parts))
+            if live.is_file() and rel not in files and "__pycache__" not in live.parts:
+                errors.append(f"{rel}: not in the pinned copy")
+    for error in errors:
+        print(f"FAIL: {error}")
+    if errors:
+        print("Vendored skills are not edited by hand; run scripts/obsidian-skills to restore "
+              "the pinned copy, or move the pin with --ref and --commit.")
+        return 1
+    print(f"PASS: {len({PurePosixPath(r).parts[1] for r in files})} Obsidian skills match "
+          f"{lock['ref']} ({lock['commit'][:12]})")
+    return 0
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog="obsidian-skills", add_help=True)
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--ref")
+    parser.add_argument("--commit")
+    parser.add_argument("--source")
+    args = parser.parse_args(argv)
+    lock = load_lock()
+    if args.check:
+        if args.ref or args.commit or args.source:
+            refuse("--check takes no other flags")
+        return check(lock)
+    if bool(args.ref) != bool(args.commit):
+        refuse("--ref and --commit go together: name the tag and the full commit id you reviewed")
+    source = args.source or lock["source"]
+    ref, commit = lock["ref"], lock["commit"]
+    if args.ref:
+        if not REF_RE.fullmatch(args.ref):
+            refuse(f"--ref {args.ref!r} is not a tag name")
+        if not COMMIT_RE.fullmatch(args.commit):
+            refuse("--commit must be a full commit id")
+        resolved = resolve_ref(source, args.ref)
+        if resolved is None:
+            refuse(f"cannot resolve tag {args.ref} on {source}", 3)
+        if resolved != args.commit:
+            refuse(f"tag {args.ref} resolves to {resolved}, not {args.commit}; review it again")
+        ref, commit = args.ref, args.commit
+    with tempfile.TemporaryDirectory(prefix="obsidian-skills-") as temp:
+        tree = Path(temp) / "src"
+        if not fetch(source, commit, tree):
+            refuse(f"cannot fetch {commit} from {source}", 3)
+        planned = plan_copy(tree, lock["subdir"])
+    changed = write_tree(planned, lock["files"])
+    new_lock = {"source": lock["source"], "ref": ref, "commit": commit,
+                "subdir": lock["subdir"],
+                "files": {rel: sha256(data) for rel, data in sorted(planned.items())}}
+    text = json.dumps(new_lock, indent=2) + "\n"
+    if LOCK.read_text(encoding="utf-8") != text:
+        vaultconf.safe_write(ROOT, LOCK, text)
+        changed.append(f"wrote {LOCK.relative_to(ROOT)}")
+    for line in changed:
+        print(line)
+    print(f"obsidian-skills: {len(changed)} change(s); skills at {ref} ({commit[:12]}). "
+          "Review the diff, then run make check.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

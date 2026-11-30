@@ -100,9 +100,9 @@ Agents and people follow the same loop, which `AGENTS.md` states in full.
 
 Commands:
 
-- `make check`: the vault check, the index check, and the secret scan.
+- `make check`: the vault check, the index check, the vendored Obsidian skills check, and the secret scan.
 - `make refresh`: `make check`, then update and embed the search index.
-- `make test`: the test suites for the hooks, `install-discovery`, `engine-update`, `init-vault`, `scripts/tripwire`, `scripts/md-outline`, the pinned Vale wrapper and `make prose`, each on throwaway fixtures. `make test-retrieval` also exercises QMD and needs it installed; `VAULT_KIT_TEST_SEMANTIC=1` adds the embedding leg.
+- `make test`: the test suites for the hooks, `install-discovery`, `engine-update`, `init-vault`, `scripts/tripwire`, `scripts/md-outline`, the pinned Vale wrapper, `make prose` and `scripts/obsidian-skills`, each on throwaway fixtures. `make test-retrieval` also exercises QMD and needs it installed; `VAULT_KIT_TEST_SEMANTIC=1` adds the embedding leg.
 - `make indexes`: regenerate the directory indexes.
 - `make prose [FILES="a.md b.md"]`: the advisory prose check. A pinned Vale (`scripts/vale`, downloaded and SHA-256-verified on first use) lints the pages with the `vaultkit` style, whose rules come from `wiki/system/writing.md`. It prints one `path:line:col:rule:message` line per alert, then a count, and never fails on a warning. With no `FILES` it lints every page under `wiki/` and `docs/`, plus `README.md` and `AGENTS.md`. `raw/` and `wiki/log.md` are never linted. Wrap a quoted passage in `<!-- vale off -->` and `<!-- vale on -->`. Offline, it prints a skip line and exits 0 (CI sets `VAULT_KIT_REQUIRE_VALE=1`, which makes that a failure). A checksum mismatch always fails.
 
@@ -112,7 +112,7 @@ Commands:
 make engine-update REF=v0.1.0 COMMIT=<the full commit id of v0.1.0 you reviewed>
 ```
 
-Run it on a clean tree. Pass `COMMIT` so a tag moved after your review is refused. The update only copies files and prints `git status --short` and `git diff --stat`; it runs nothing from the fetched code. Review `git diff`, then run `make render-skills && make check`, then commit. The skill templates under `templates/` are engine files, so an update can change them, which is why `make render-skills` follows every update. Also run `make render-skills` after you edit a template yourself. The update writes only the engine locations listed under [Engine update](#engine-update), never `vault.toml`, `.gitleaks.toml`, `AGENTS.md`, `wiki/`, `raw/`, `docs/`, `skills/` or `.obsidian/`; changes vault-kit makes outside them need a hand merge.
+Run it on a clean tree. Pass `COMMIT` so a tag moved after your review is refused. The update only copies files and prints `git status --short` and `git diff --stat`; it runs nothing from the fetched code. Review `git diff`, then run `make render-skills && make check`, then commit. The skill templates under `templates/` are engine files, so an update can change them, which is why `make render-skills` follows every update. Also run `make render-skills` after you edit a template yourself. The update writes only the engine locations listed under [Engine update](#engine-update), never `vault.toml`, `.gitleaks.toml`, `AGENTS.md`, `wiki/`, `raw/`, `docs/`, `skills/` or `.obsidian/`; changes vault-kit makes outside them need a hand merge. An update can move the Obsidian skills pin in `scripts/obsidian-skills.lock.json`; `make check` then fails until you run `make obsidian-skills`.
 
 ## Teardown
 
@@ -142,7 +142,8 @@ requirements-dev.txt        PyYAML, pinned
 .obsidian/                  app, core-plugin and template settings; Sync is off
 scripts/                    all code: checks, init, install, retrieval, outline, engine update, tests
 templates/skills/           templates for the two agent skills
-skills/                     rendered skills, created by init (<name>-discover, <name>-maintain)
+skills/                     rendered skills, created by init (<name>-discover, <name>-maintain),
+                            and Obsidian's official skills, vendored by scripts/obsidian-skills
 raw/                        immutable source captures (created with the first capture)
 docs/plans/                 implementation plans
 wiki/                       maintained knowledge
@@ -276,6 +277,16 @@ Rendering also checks the Agent Skills limits: `name` equals the directory name,
 - Drift check. In an initialized vault, `make check` renders the templates into a temporary directory and compares them with `skills/`. A hand edit fails with `skills/<file> differs from templates/; run scripts/init-vault --render-skills`. Extra files inside a rendered skill directory that no template produces also fail.
 - Re-render. `make render-skills` (the same as `scripts/init-vault --render-skills`) rewrites only changed files and removes files no template produces.
 - The maintain skill carries a harness-neutral redaction checklist (employer hosts and products, credentials, key fingerprints, customer and personal data) and says `make check` runs the mechanical scan.
+
+### Obsidian's official skills
+
+`skills/` also carries the seven Agent Skills Obsidian publishes in [obsidianmd/obsidian-skills](https://github.com/obsidianmd/obsidian-skills) (MIT): `obsidian-markdown`, `obsidian-bases`, `json-canvas`, `obsidian-cli`, `obsidian-headless`, `defuddle` and `knap`. `scripts/obsidian-skills.lock.json` pins the tag and full commit id they came from and the SHA-256 of every file.
+
+- Copy. `make obsidian-skills` fetches the pinned commit into a temporary clone, refuses any other commit, and copies regular files only. It runs nothing it fetched. Upper-case reference file names become kebab-case (`FUNCTIONS_REFERENCE.md` becomes `functions-reference.md`) so `make check` accepts them, and each skill's links are rewritten to match. Each skill gets a copy of upstream's `LICENSE`. Nothing else is edited.
+- Move the pin. `make obsidian-skills REF=<tag> COMMIT=<full-sha>` refuses a tag that does not resolve to that commit. Files the old pin wrote and the new one does not are removed; a file the lock never listed is left alone. `SOURCE=<git-url-or-path>` fetches from a mirror; the lock keeps the upstream URL.
+- Drift check. `make check` runs `scripts/obsidian-skills --check`, which compares every listed file with its hash offline. A hand edit fails with `<path>: differs from the pinned copy`, and an extra file in a vendored skill fails too. A vault with none of the skills passes and prints how to add them.
+- Install. They are not linked by default. `scripts/install-discovery --skills --include obsidian-markdown` (repeat `--include` per skill) links one into the Claude, Codex and Pi skill directories. If you already run Obsidian's Claude Code plugin (`obsidian@obsidian-skills`), skip the Claude links: both copies would load.
+- Vault rules win. `obsidian-markdown` teaches the full Obsidian syntax, wikilinks included. This vault writes file-relative Markdown links (`wiki/system/knowledge-format.md`), and `AGENTS.md` says so.
 
 ### init-vault
 

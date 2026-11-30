@@ -67,3 +67,7 @@ Actor: claude-code/93d41cc1-e50e-4cf8-954d-27bd586ee6c0. Added `wiki/field-repor
 ## [2026-10-23] lint | Correct the Vale field report against its sources
 
 Actor: claude-code/93d41cc1-e50e-4cf8-954d-27bd586ee6c0 (source review). `wiki/field-reports/vale-prose-checks-rollout.md`: the staged-break count is 36 (21 in #9, 15 in #12), not about 40 as the entry above says; the TL;DR names both bypasses (indented lines and Unicode line separators); the vault-kit alert count is dated; an unsourced distro default is generalized. Evidence: the PR #9 and #12 bodies and the plan's Deviations. Gaps: none.
+
+## [2026-11-30] maintenance | Vendor Obsidian's official skills
+
+Actor: claude-code/session_01TifugPguziNWCBgj4C6LWR. `skills/` gains the seven Agent Skills from obsidianmd/obsidian-skills tag `1.2.3` (`a53f5910cd68`), copied by the new `scripts/obsidian-skills` and pinned in `scripts/obsidian-skills.lock.json`. `AGENTS.md` names them and says the vault's link rule wins over `obsidian-markdown`'s wikilinks. `wiki/runbooks/standards-checks.md` lists the new drift check and test suite. Evidence: `make check` and `make test` pass; `make test-obsidian-skills` goes red when the rename, the link rewrite, the tag check or the stale-file removal is removed. Gaps: no vault has installed one with `install-discovery --include` yet; upstream's skills assume Obsidian's own conventions in places beyond links (for example, properties and tags), which this vault does not check.
