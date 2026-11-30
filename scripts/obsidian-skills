@@ -143,26 +143,37 @@ def plan_copy(tree, subdir):
                 continue
             rel = path.relative_to(skill)
             new_parts = [kebab(p) if p != "SKILL.md" else p for p in rel.parts]
-            if new_parts != list(rel.parts):
-                renames[rel.name] = new_parts[-1]
+            for old_part, new_part in zip(rel.parts, new_parts):
+                if old_part != new_part:
+                    renames[old_part] = new_part
             files.append((path, PurePosixPath(*new_parts)))
         for path, new_rel in files:
             data = path.read_bytes()
             if path.suffix == ".md":
                 text = data.decode("utf-8")
-                for old, new in renames.items():
-                    text = text.replace(old, new)
+                # Longest first, so a name that contains another is rewritten whole.
+                for old in sorted(renames, key=len, reverse=True):
+                    text = text.replace(old, renames[old])
                 data = text.encode("utf-8")
-            out[str(PurePosixPath("skills", skill.name, new_rel))] = data
+            dest = str(PurePosixPath("skills", skill.name, new_rel))
+            if dest.casefold() in {r.casefold() for r in out}:
+                refuse(f"{path.relative_to(tree)}: renames onto {dest}, which another file already uses")
+            out[dest] = data
         out[f"skills/{skill.name}/LICENSE"] = license_text
     for rel in out:
         safe_rel(rel)
-    if len({r.casefold() for r in out}) != len(out):
-        refuse("two vendored paths differ only in letter case")
     return out
 
 
 def write_tree(planned, old_files):
+    # A path the old lock never listed may be the vault's own file (a skill of the same
+    # name, a hand-made copy): refuse before writing anything rather than overwrite it.
+    clashes = [rel for rel, data in planned.items()
+               if rel not in old_files and (ROOT / safe_rel(rel)).exists()
+               and not ((ROOT / safe_rel(rel)).is_file() and (ROOT / safe_rel(rel)).read_bytes() == data)]
+    if clashes:
+        refuse("these paths exist and were not written by this script; move them aside and "
+               "re-run: " + ", ".join(sorted(clashes)))
     changed = []
     for rel, data in planned.items():
         path = ROOT / safe_rel(rel)
@@ -204,9 +215,13 @@ def check(lock):
                 errors.append(f"{rel}: not in the pinned copy")
     for error in errors:
         print(f"FAIL: {error}")
-    if errors:
+    if any(not e.endswith("not in the pinned copy") for e in errors):
         print("Vendored skills are not edited by hand; run scripts/obsidian-skills to restore "
               "the pinned copy, or move the pin with --ref and --commit.")
+    if any(e.endswith("not in the pinned copy") for e in errors):
+        print("Move or delete the extra files: scripts/obsidian-skills does not remove a file "
+              "the lock does not list.")
+    if errors:
         return 1
     print(f"PASS: {len({PurePosixPath(r).parts[1] for r in files})} Obsidian skills match "
           f"{lock['ref']} ({lock['commit'][:12]})")

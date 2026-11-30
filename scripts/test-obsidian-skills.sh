@@ -76,6 +76,41 @@ mkdir -p "$vault/skills/mine" && printf 'mine\n' > "$vault/skills/mine/SKILL.md"
 run --source "$upstream" >/dev/null
 [ -f "$vault/skills/mine/SKILL.md" ] || { echo "FAIL: unlisted skill removed"; fail=1; }
 
+echo "--- a new pin never overwrites a file the old lock did not list"
+mkdir -p "$upstream/plugins/obsidian/skills/mine"
+printf -- '---\nname: mine\ndescription: upstream\n---\n' > "$upstream/plugins/obsidian/skills/mine/SKILL.md"
+git_ add -A && git_ commit --quiet -m three && git_ tag 3.0.0
+c3=$(git_ rev-parse HEAD)
+out=$(run --ref 3.0.0 --commit "$c3" --source "$upstream" 2>&1); rc=$?
+[ "$rc" -eq 2 ] || { echo "FAIL: clash not refused (exit $rc)"; fail=1; }
+grep -qF 'skills/mine/SKILL.md' <<<"$out" || { echo "FAIL: clash not named: $out"; fail=1; }
+grep -qx 'mine' "$vault/skills/mine/SKILL.md" || { echo "FAIL: vault-owned file overwritten"; fail=1; }
+grep -q "\"commit\": \"$c2\"" "$vault/scripts/obsidian-skills.lock.json" || { echo "FAIL: lock moved despite refusal"; fail=1; }
+rm -r "$vault/skills/mine"
+
+echo "--- an extra file gets its own advice"
+printf 'x\n' > "$vault/skills/alpha/extra.md"
+out=$(run --check)
+grep -q 'Move or delete the extra files' <<<"$out" || { echo "FAIL: extra-file advice missing: $out"; fail=1; }
+! grep -q 'restore the pinned copy' <<<"$out" || { echo "FAIL: restore advice for an extra-only failure"; fail=1; }
+rm "$vault/skills/alpha/extra.md"
+
+echo "--- a renamed directory is rewritten in links; colliding names are refused"
+mkdir -p "$upstream/plugins/obsidian/skills/alpha/references/API_GUIDE"
+printf '# intro\n' > "$upstream/plugins/obsidian/skills/alpha/references/API_GUIDE/intro.md"
+printf -- '---\nname: alpha\ndescription: fixture\n---\nSee [BIG_REF.md](references/BIG_REF.md) and references/API_GUIDE/intro.md.\n' \
+  > "$upstream/plugins/obsidian/skills/alpha/SKILL.md"
+git_ add -A && git_ commit --quiet -m four && git_ tag 4.0.0
+c4=$(git_ rev-parse HEAD)
+run --ref 4.0.0 --commit "$c4" --source "$upstream" >/dev/null 2>&1 || { echo "FAIL: pin 4.0.0"; fail=1; }
+grep -qF 'references/api-guide/intro.md' "$vault/skills/alpha/SKILL.md" || { echo "FAIL: directory rename not rewritten"; fail=1; }
+printf '# dup\n' > "$upstream/plugins/obsidian/skills/alpha/references/big-ref.md"
+git_ add -A && git_ commit --quiet -m five && git_ tag 5.0.0
+c5=$(git_ rev-parse HEAD)
+out=$(run --ref 5.0.0 --commit "$c5" --source "$upstream" 2>&1); rc=$?
+[ "$rc" -eq 2 ] || { echo "FAIL: colliding names not refused (exit $rc)"; fail=1; }
+grep -q 'another file already uses' <<<"$out" || { echo "FAIL: collision not named: $out"; fail=1; }
+
 echo "--- an unreachable source exits 3; a symlinked skills/ is refused"
 run --ref 2.0.0 --commit "$c2" --source "$work/missing" >/dev/null 2>&1; [ $? -eq 3 ] || { echo "FAIL: missing source not exit 3"; fail=1; }
 mv "$vault/skills" "$work/elsewhere" && ln -s "$work/elsewhere" "$vault/skills"
