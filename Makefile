@@ -1,4 +1,4 @@
-.PHONY: setup check secrets deny-range check-initialized indexes merge-log refresh retrieval retrieval-setup retrieval-teardown test-retrieval install-hooks uninstall-hooks test-hooks test-install test-engine-update test-init test-tripwire test-md-outline test-vale test-prose test prose engine-update render-skills
+.PHONY: setup check secrets deny-range check-initialized indexes merge-log refresh retrieval retrieval-setup retrieval-teardown test-retrieval install-hooks uninstall-hooks test-hooks test-install test-engine-update test-init test-tripwire test-md-outline test-vale test-prose test prose engine-update render-skills obsidian-skills test-obsidian-skills
 # The repository virtualenv (.venv, gitignored, made by make setup) when scripts/venv-python
 # says it is safe to run (untracked, not a symlink; a worktree falls back to the primary
 # checkout's), else python3. Override with PYTHON=<interpreter>; check-staged.py passes its
@@ -28,6 +28,7 @@ setup:
 check:
 	$(PYTHON) scripts/check-vault.py $(if $(DENY_FROM),--deny-from "$(DENY_FROM)")
 	$(PYTHON) scripts/index-vault.py --check
+	$(PYTHON) scripts/obsidian-skills --check
 	$(MAKE) --no-print-directory secrets
 
 # Advisory prose check with the pinned Vale (scripts/prose): warnings from wiki/system/writing.md,
@@ -99,7 +100,9 @@ test-md-outline:
 	bash scripts/test-env.sh bash scripts/test-md-outline.sh
 test-env:
 	bash scripts/test-env.sh $(PYTHON) scripts/test-test-env.py
-test: test-env test-hooks test-install test-engine-update test-init test-tripwire test-md-outline test-vale test-prose
+test-obsidian-skills:
+	bash scripts/test-env.sh bash scripts/test-obsidian-skills.sh
+test: test-env test-hooks test-install test-engine-update test-init test-tripwire test-md-outline test-vale test-prose test-obsidian-skills
 
 # Needs npm QMD installed; not part of `make test`. VAULT_KIT_TEST_SEMANTIC=1 adds the embedding leg.
 test-retrieval:
@@ -115,3 +118,11 @@ render-skills:
 engine-update:
 	@test -n "$(REF)" || { echo "usage: make engine-update REF=<tag> [COMMIT=<full-sha>] [SOURCE=<git-url-or-path>]" >&2; exit 2; }
 	$(PYTHON) scripts/engine-update --ref "$(REF)" $(if $(COMMIT),--commit "$(COMMIT)") $(if $(SOURCE),--source "$(SOURCE)")
+
+# Obsidian's official Agent Skills, vendored into skills/ at the commit pinned in
+# scripts/obsidian-skills.lock.json. It fetches; it runs nothing it fetched. Move the pin with
+#   make obsidian-skills REF=<tag> COMMIT=<full-sha> [SOURCE=<git-url-or-path>]
+# make check verifies the copy offline.
+obsidian-skills:
+	@test -z "$(REF)$(COMMIT)" || { test -n "$(REF)" && test -n "$(COMMIT)"; } || { echo "usage: make obsidian-skills [REF=<tag> COMMIT=<full-sha>] [SOURCE=<git-url-or-path>]" >&2; exit 2; }
+	$(PYTHON) scripts/obsidian-skills $(if $(REF),--ref "$(REF)" --commit "$(COMMIT)") $(if $(SOURCE),--source "$(SOURCE)")

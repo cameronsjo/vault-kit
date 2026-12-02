@@ -1,0 +1,27 @@
+{
+  "source": "https://github.com/obsidianmd/obsidian-skills.git",
+  "ref": "1.2.3",
+  "commit": "a53f5910cd68e7bad88ea52f2f4eb95b9aa40800",
+  "subdir": "plugins/obsidian/skills",
+  "files": {
+    "skills/defuddle/LICENSE": "64c64d48361edfe8610016441bf593256ea9b67f133b00f47c55aa29ee878567",
+    "skills/defuddle/SKILL.md": "03f6b519e691cc79290369f05305c1608c0d9f2cfd82e1a8ca430d339b9f862f",
+    "skills/json-canvas/LICENSE": "64c64d48361edfe8610016441bf593256ea9b67f133b00f47c55aa29ee878567",
+    "skills/json-canvas/SKILL.md": "988bcdb40572f4a6fc7b195638a38bd716ed16996bda18b0d2e6ca145d27e79c",
+    "skills/json-canvas/references/examples.md": "f5ce15a4b74643122396265e8c37c828874a4005794de2aee7030662968768eb",
+    "skills/knap/LICENSE": "64c64d48361edfe8610016441bf593256ea9b67f133b00f47c55aa29ee878567",
+    "skills/knap/SKILL.md": "252d2146d9acc76e1b184bd75e4212a3eae3a8b2a77ad8c578b1d8d6a813e22a",
+    "skills/obsidian-bases/LICENSE": "64c64d48361edfe8610016441bf593256ea9b67f133b00f47c55aa29ee878567",
+    "skills/obsidian-bases/SKILL.md": "6935fd34ac1de575318be5ddbead85bb0e1a2334efb63417d5f7ecc73cf804fc",
+    "skills/obsidian-bases/references/functions-reference.md": "208fd63aead9bca1975626fea52605e6ab9434dc0529d923feb36b18b8877d3b",
+    "skills/obsidian-cli/LICENSE": "64c64d48361edfe8610016441bf593256ea9b67f133b00f47c55aa29ee878567",
+    "skills/obsidian-cli/SKILL.md": "28f66289b1cf1d245807766d4dafb6f5f76eadc986fe4a7f224da51f50aa7524",
+    "skills/obsidian-headless/LICENSE": "64c64d48361edfe8610016441bf593256ea9b67f133b00f47c55aa29ee878567",
+    "skills/obsidian-headless/SKILL.md": "8359512f18a6891436941774059cca390e9ed0b4bc754cd00826fd2d9c47f5c7",
+    "skills/obsidian-markdown/LICENSE": "64c64d48361edfe8610016441bf593256ea9b67f133b00f47c55aa29ee878567",
+    "skills/obsidian-markdown/SKILL.md": "6e1a63eb4f1a593a7d21f1fcc062b3d88fafd0394245f2583bf6704907583f31",
+    "skills/obsidian-markdown/references/callouts.md": "9912ec2e3f8711f65b8ceb82cc19cbffc5e6f8ccf2ab627e18926c522c383d8b",
+    "skills/obsidian-markdown/references/embeds.md": "63b6205507e28fb58cf200bc348a2b139e50ae739743e2e6316732148973cb7a",
+    "skills/obsidian-markdown/references/properties.md": "f2d01b096a1c981a675e86b6a8c46bab271b278497646d465467b8120043b87c"
+  }
+}

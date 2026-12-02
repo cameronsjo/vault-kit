@@ -20,6 +20,8 @@ No team tools are assigned roles yet.
 
 Two skills ship from `skills/`, named `<name>-discover` and `<name>-maintain` after the vault's `name` in `vault.toml`. `scripts/install-discovery` links them into each harness's skill directory. Discover searches the vault before new work and answers with a reuse-candidate table. Maintain walks the write path for an ingest, query, lint, or maintenance operation. Skills are rendered from `templates/skills/` by `scripts/init-vault --render-skills`; edit the templates, not the rendered files.
 
+`skills/` also holds Obsidian's official skills (`obsidian-markdown`, `obsidian-bases`, `json-canvas`, `obsidian-cli`, `obsidian-headless`, `defuddle`, `knap`), vendored by `scripts/obsidian-skills` at a pinned commit. Do not edit them; move the pin instead. Where they differ from this vault's rules, this vault wins: write file-relative Markdown links, not wikilinks (`wiki/system/knowledge-format.md`).
+
 Before proposing a new tool or integration, search `wiki/capabilities/` and `wiki/journeys/` for existing parts and ongoing work. Verify the owning source and current interfaces. Separate intended purpose, implementation evidence, and runtime state. Prefer the smallest connection that improves a complete user journey.
 
 ## Where things go
