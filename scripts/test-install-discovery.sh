@@ -5,6 +5,8 @@
 # writes into the fixture's parent, never into a real project directory.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
+# The Claude skill dir follows CLAUDE_CONFIG_DIR; keep the operator's value out of the fixture.
+unset CLAUDE_CONFIG_DIR
 fake_home=$(cd "$(mktemp -d)" && pwd -P)
 fake_parent=$(cd "$(mktemp -d)" && pwd -P)
 fake_root="$fake_parent/fixture-vault"
@@ -332,6 +334,35 @@ git_run --uninstall >/dev/null || { echo "FAIL: uninstall after --remove-parent 
 [ "$(cat "$fake_home/.codex/AGENTS.md")" = "# my codex rules" ] || { echo "FAIL: codex AGENTS.md after --remove-parent tests: $(cat "$fake_home/.codex/AGENTS.md")"; fail=1; }
 rm -f "$fake_home/.codex/AGENTS.md.bak"
 rm -rf "$git_parent" "$p1" "$p2" "$repo_dir"
+
+echo "--- CLAUDE_CONFIG_DIR moves the Claude skill dir in every mode"
+claude_conf="$fake_parent/claude-config"
+mkdir -p "$claude_conf/skills"
+crun() { CLAUDE_CONFIG_DIR="$claude_conf" run "$@"; }
+out=$(crun); rc=$?
+[ "$rc" -eq 0 ] && grep -qF -- "--skills: claude: $claude_conf/skills: $a, $b" <<<"$out" || { echo "FAIL: dry run ignored CLAUDE_CONFIG_DIR (rc=$rc): $out"; fail=1; }
+crun --skills >/dev/null || { echo "FAIL: --skills with CLAUDE_CONFIG_DIR exit $?"; fail=1; }
+[ "$(readlink "$claude_conf/skills/$a")" = "$fake_root/skills/$a" ] || { echo "FAIL: --skills did not link into \$CLAUDE_CONFIG_DIR/skills"; fail=1; }
+[ ! -e "$fake_home/.claude/skills/$a" ] && [ ! -L "$fake_home/.claude/skills/$a" ] || { echo "FAIL: --skills linked into ~/.claude/skills despite CLAUDE_CONFIG_DIR"; fail=1; }
+crun --check >/dev/null 2>&1 || { echo "FAIL: --check with CLAUDE_CONFIG_DIR exit $?"; fail=1; }
+err=$(run --check 2>&1 >/dev/null); rc=$?
+[ "$rc" -eq 1 ] && grep -qF "claude: $fake_home/.claude/skills/$a -> missing" <<<"$err" || { echo "FAIL: --check without CLAUDE_CONFIG_DIR passed on links it did not make (rc=$rc): $err"; fail=1; }
+crun --uninstall >/dev/null || { echo "FAIL: --uninstall with CLAUDE_CONFIG_DIR exit $?"; fail=1; }
+count=$(find "$claude_conf" "$fake_home" -type l | wc -l | tr -d ' ')
+[ "$count" -eq 0 ] || { echo "FAIL: $count link(s) survived --uninstall with CLAUDE_CONFIG_DIR"; fail=1; }
+run --skills >/dev/null || { echo "FAIL: --skills without CLAUDE_CONFIG_DIR exit $?"; fail=1; }
+ln -s "$fake_root/skills/gone" "$fake_home/.claude/skills/gone"
+err=$(crun --check 2>&1 >/dev/null); rc=$?
+[ "$rc" -eq 1 ] && grep -qF "$fake_home/.claude/skills/gone -> stray link" <<<"$err" || { echo "FAIL: --check with CLAUDE_CONFIG_DIR missed a stray link in ~/.claude/skills (rc=$rc): $err"; fail=1; }
+mkdir "$fake_home/.claude/skills/not-ours" && ln -s "$fake_parent" "$fake_home/.claude/skills/other-link"
+out=$(crun --uninstall); rc=$?
+[ "$rc" -eq 0 ] || { echo "FAIL: --uninstall with CLAUDE_CONFIG_DIR after a default install exit $rc: $out"; fail=1; }
+left=$(find "$fake_home/.claude/skills" -mindepth 1 -maxdepth 1 | sort | tr '\n' ' ')
+[ "$left" = "$fake_home/.claude/skills/not-ours $fake_home/.claude/skills/other-link " ] || { echo "FAIL: --uninstall with CLAUDE_CONFIG_DIR left or took the wrong entries in ~/.claude/skills: $left"; fail=1; }
+rm -rf "$fake_home/.claude/skills/not-ours" "$fake_home/.claude/skills/other-link"
+count=$(find "$claude_conf" "$fake_home" -type l | wc -l | tr -d ' ')
+[ "$count" -eq 0 ] || { echo "FAIL: $count link(s) survived --uninstall of a default install with CLAUDE_CONFIG_DIR"; fail=1; }
+rm -rf "$claude_conf"
 
 echo "--- nothing left behind but the operator's own files"
 left=$(find "$fake_home" \( -type l -o -name '*.md' \) ! -path "$fake_home/.codex/AGENTS.md" ! -name '*.bak' | wc -l | tr -d ' ')
