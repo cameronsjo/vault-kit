@@ -57,6 +57,9 @@ HARNESS_SKILL_DIRS = {
     "codex": home / ".codex" / "skills",
     "pi": home / ".pi" / "agent" / "skills",
 }
+# The default Claude skill dir, scanned for removal when $CLAUDE_CONFIG_DIR moves the real
+# one: links an install made before the variable was set still point into this checkout.
+DEFAULT_CLAUDE_SKILLS = home / ".claude" / "skills"
 CODEX_AGENTS = home / ".codex" / "AGENTS.md"
 CONFIG = vaultconf.load(root)
 NAME = CONFIG["name"]  # empty in the unconfigured template: write flags refuse (see main)
@@ -313,6 +316,13 @@ def present_harnesses(quiet=False):
     return present
 
 
+def default_claude_dir():
+    """{"claude (default)": ~/.claude/skills} when $CLAUDE_CONFIG_DIR moved the Claude dir away
+    from it and it exists; else {}. Only removal and the stray scan look here."""
+    moved = os.path.realpath(DEFAULT_CLAUDE_SKILLS) != os.path.realpath(HARNESS_SKILL_DIRS["claude"])
+    return {"claude (default)": DEFAULT_CLAUDE_SKILLS} if moved and DEFAULT_CLAUDE_SKILLS.is_dir() else {}
+
+
 def expected_links(names, harnesses):
     for name in names:
         for harness, directory in harnesses.items():
@@ -398,7 +408,7 @@ def check_skills():
             failures.append(f"{harness}: {link} -> {state}")
     # Stray means the skill dir is gone, so compare with every skill, not only the ones
     # this run checks: an --include link to a skill that still exists is not stray.
-    for harness, entry in stray_links(skill_names(), harnesses):
+    for harness, entry in stray_links(skill_names(), {**harnesses, **default_claude_dir()}):
         failures.append(f"{harness}: {entry} -> stray link into this checkout for a skill that no longer exists")
     for name in names:
         failures.extend(skill_identity_errors(name))
@@ -428,7 +438,14 @@ def uninstall_skills():
         elif (link.is_symlink() or link.exists()) and link.name in selected_names():
             print(f"left {link}: does not resolve into this checkout")
             left.append(str(link))
-    for harness, entry in stray_links(names, harnesses):
+    # Links into this checkout left in ~/.claude/skills from before $CLAUDE_CONFIG_DIR was set;
+    # anything else there is not this script's, so it is neither removed nor a failure.
+    for harness, link, canonical in expected_links(names, default_claude_dir()):
+        if resolves_to(link, canonical):
+            link.unlink()
+            print(f"removed {link}")
+            removed += 1
+    for harness, entry in stray_links(names, {**harnesses, **default_claude_dir()}):
         entry.unlink()
         print(f"removed stray {entry}")
         removed += 1
@@ -592,7 +609,7 @@ def parse(argv):
 
 def main(argv):
     if os.name != "posix":
-        raise SystemExit("install-discovery supports POSIX hosts only (symlinks, ~/.claude layout).")
+        raise SystemExit("install-discovery supports POSIX hosts only (symlinks and per-harness skill dirs).")
     flags, parent_args, removal_args, unknown = parse(argv)
     if unknown:
         print(f"unknown flag(s): {' '.join(sorted(unknown))}\n", file=sys.stderr)

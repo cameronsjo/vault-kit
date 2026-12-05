@@ -350,6 +350,18 @@ err=$(run --check 2>&1 >/dev/null); rc=$?
 crun --uninstall >/dev/null || { echo "FAIL: --uninstall with CLAUDE_CONFIG_DIR exit $?"; fail=1; }
 count=$(find "$claude_conf" "$fake_home" -type l | wc -l | tr -d ' ')
 [ "$count" -eq 0 ] || { echo "FAIL: $count link(s) survived --uninstall with CLAUDE_CONFIG_DIR"; fail=1; }
+run --skills >/dev/null || { echo "FAIL: --skills without CLAUDE_CONFIG_DIR exit $?"; fail=1; }
+ln -s "$fake_root/skills/gone" "$fake_home/.claude/skills/gone"
+err=$(crun --check 2>&1 >/dev/null); rc=$?
+[ "$rc" -eq 1 ] && grep -qF "$fake_home/.claude/skills/gone -> stray link" <<<"$err" || { echo "FAIL: --check with CLAUDE_CONFIG_DIR missed a stray link in ~/.claude/skills (rc=$rc): $err"; fail=1; }
+mkdir "$fake_home/.claude/skills/not-ours" && ln -s "$fake_parent" "$fake_home/.claude/skills/other-link"
+out=$(crun --uninstall); rc=$?
+[ "$rc" -eq 0 ] || { echo "FAIL: --uninstall with CLAUDE_CONFIG_DIR after a default install exit $rc: $out"; fail=1; }
+left=$(find "$fake_home/.claude/skills" -mindepth 1 -maxdepth 1 | sort | tr '\n' ' ')
+[ "$left" = "$fake_home/.claude/skills/not-ours $fake_home/.claude/skills/other-link " ] || { echo "FAIL: --uninstall with CLAUDE_CONFIG_DIR left or took the wrong entries in ~/.claude/skills: $left"; fail=1; }
+rm -rf "$fake_home/.claude/skills/not-ours" "$fake_home/.claude/skills/other-link"
+count=$(find "$claude_conf" "$fake_home" -type l | wc -l | tr -d ' ')
+[ "$count" -eq 0 ] || { echo "FAIL: $count link(s) survived --uninstall of a default install with CLAUDE_CONFIG_DIR"; fail=1; }
 rm -rf "$claude_conf"
 
 echo "--- nothing left behind but the operator's own files"
