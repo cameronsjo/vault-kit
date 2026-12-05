@@ -8,7 +8,8 @@ Codex AGENTS.md, and each harness skill dir with its link names) and write nothi
                      and link CLAUDE.md to it (or append the block to an existing one)
   --pointer-codex    write the same block into ~/.codex/AGENTS.md
   --skills           symlink skills/<name>-discover/ and skills/<name>-maintain/ into the
-                     Claude, Codex, and Pi skill dirs; no other skill dir unless named
+                     Claude ($CLAUDE_CONFIG_DIR/skills, default ~/.claude/skills), Codex,
+                     and Pi skill dirs; no other skill dir unless named
   --include <dir>    also link skills/<dir>/ (repeatable); a skill a contributor adds is
                      installed for every session on the machine only when you name it
   --parent <dir>     a directory whose AGENTS.md gets the pointer (default: the
@@ -49,8 +50,10 @@ import tempfile
 
 root = Path(__file__).resolve().parent.parent
 home = Path.home()
+# Claude Code reads user skills from $CLAUDE_CONFIG_DIR/skills when the variable is set.
+CLAUDE_CONFIG = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude").expanduser()
 HARNESS_SKILL_DIRS = {
-    "claude": home / ".claude" / "skills",
+    "claude": CLAUDE_CONFIG / "skills",
     "codex": home / ".codex" / "skills",
     "pi": home / ".pi" / "agent" / "skills",
 }
