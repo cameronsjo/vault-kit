@@ -9,7 +9,8 @@ Codex AGENTS.md, and each harness skill dir with its link names) and write nothi
   --pointer-codex    write the same block into ~/.codex/AGENTS.md
   --skills           symlink skills/<name>-discover/ and skills/<name>-maintain/ into the
                      Claude ($CLAUDE_CONFIG_DIR/skills, default ~/.claude/skills), Codex,
-                     and Pi skill dirs; no other skill dir unless named
+                     and Pi skill dirs; no other skill dir unless named. Every mode but
+                     --help refuses a $CLAUDE_CONFIG_DIR that is not an absolute path
   --include <dir>    also link skills/<dir>/ (repeatable); a skill a contributor adds is
                      installed for every session on the machine only when you name it
   --parent <dir>     a directory whose AGENTS.md gets the pointer (default: the
@@ -51,7 +52,9 @@ import tempfile
 root = Path(__file__).resolve().parent.parent
 home = Path.home()
 # Claude Code reads user skills from $CLAUDE_CONFIG_DIR/skills when the variable is set.
-CLAUDE_CONFIG = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude").expanduser()
+# Not expanded or resolved here: a relative value (a literal ~ included) is refused in main.
+CLAUDE_CONFIG_DIR = os.environ.get("CLAUDE_CONFIG_DIR", "")
+CLAUDE_CONFIG = Path(CLAUDE_CONFIG_DIR or home / ".claude")
 HARNESS_SKILL_DIRS = {
     "claude": CLAUDE_CONFIG / "skills",
     "codex": home / ".codex" / "skills",
@@ -618,6 +621,12 @@ def main(argv):
     if flags & {"-h", "--help"}:
         print(__doc__.strip())
         return 0
+    if CLAUDE_CONFIG_DIR and not os.path.isabs(CLAUDE_CONFIG_DIR):
+        # A relative path depends on the directory each tool starts in, and a literal ~ is
+        # expanded by some tools and not others, so the skill dir would be a guess.
+        print(f"REFUSED: $CLAUDE_CONFIG_DIR is {CLAUDE_CONFIG_DIR!r}, not an absolute path; "
+              "set it to one (expand any ~) or unset it", file=sys.stderr)
+        return 2
     writes = {"--pointer", "--pointer-codex", "--skills"}
     if "--uninstall" in flags and flags & writes:
         print("--uninstall cannot be combined with --pointer, --pointer-codex, or --skills", file=sys.stderr)

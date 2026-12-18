@@ -364,6 +364,22 @@ count=$(find "$claude_conf" "$fake_home" -type l | wc -l | tr -d ' ')
 [ "$count" -eq 0 ] || { echo "FAIL: $count link(s) survived --uninstall of a default install with CLAUDE_CONFIG_DIR"; fail=1; }
 rm -rf "$claude_conf"
 
+echo "--- a relative CLAUDE_CONFIG_DIR, or a literal ~ in it, is refused in every mode but --help"
+mkdir -p "$fake_parent/rel/skills" "$fake_home/tilde/skills"
+before=$(snapshot)
+for value in rel '~/tilde' './rel'; do
+  for flag in "" --skills --check --uninstall; do
+    err=$(cd "$fake_parent" && CLAUDE_CONFIG_DIR="$value" run ${flag:+"$flag"} 2>&1 >/dev/null); rc=$?
+    [ "$rc" -eq 2 ] && grep -qF "REFUSED: \$CLAUDE_CONFIG_DIR is '$value', not an absolute path" <<<"$err" || { echo "FAIL: CLAUDE_CONFIG_DIR=$value ${flag:-dry run} exit $rc: $err"; fail=1; }
+  done
+done
+[ "$(snapshot)" = "$before" ] || { echo "FAIL: a refused relative CLAUDE_CONFIG_DIR run wrote files"; fail=1; }
+CLAUDE_CONFIG_DIR=rel run --help >/dev/null || { echo "FAIL: --help with a relative CLAUDE_CONFIG_DIR exit $?"; fail=1; }
+mkdir -p "$fake_parent/abs~dir/skills"
+out=$(CLAUDE_CONFIG_DIR="$fake_parent/abs~dir" run); rc=$?
+[ "$rc" -eq 0 ] && grep -qF -- "--skills: claude: $fake_parent/abs~dir/skills: $a, $b" <<<"$out" || { echo "FAIL: an absolute CLAUDE_CONFIG_DIR holding ~ was not used as given (rc=$rc): $out"; fail=1; }
+rm -rf "$fake_parent/rel" "$fake_home/tilde" "$fake_parent/abs~dir"
+
 echo "--- nothing left behind but the operator's own files"
 left=$(find "$fake_home" \( -type l -o -name '*.md' \) ! -path "$fake_home/.codex/AGENTS.md" ! -name '*.bak' | wc -l | tr -d ' ')
 [ "$left" -eq 0 ] || { echo "FAIL: $left install artifact(s) left under HOME"; find "$fake_home" -type l -o -name '*.md'; fail=1; }
