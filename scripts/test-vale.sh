@@ -142,23 +142,20 @@ else:
 PY
 
 echo "--- what runs is the file that was hashed, even when a cache ancestor is swapped in between"
-# The fixture "release" is a copy of this machine's sh, because a script cannot be run from a
-# close-on-exec descriptor (the no-fd cases use a script: macOS may refuse a copied sh). The
+# The fixture "release" is a script, so running it by descriptor also covers a binary the kernel
+# starts through an interpreter (binfmt_misc), which needs the descriptor to survive exec. The
 # swap happens inside the hash call: vault-kit/ is renamed away and a planted tree takes its
 # place, as another user could do in a shared directory above the cache.
 cat > "$tmp/swap.py" <<'PY'
-import hashlib, os, shutil, sys
+import hashlib, os, sys
 sys.path.insert(0, "scripts")
 import pinnedbin
 cache, mode = sys.argv[1], sys.argv[2]
 tool = f"{cache}/vault-kit/swaptool-1/swaptool"
 os.makedirs(os.path.dirname(tool), mode=0o700)
 os.chmod(f"{cache}/vault-kit", 0o700)
-if mode == "swap":
-    shutil.copyfile(os.path.realpath("/bin/sh"), tool)
-else:
-    with open(tool, "w") as script:
-        script.write("#!/bin/sh\necho verified\n")
+with open(tool, "w") as script:
+    script.write("#!/bin/sh\necho verified\n")
 os.chmod(tool, 0o755)
 key = pinnedbin.platform_key()
 spec = pinnedbin.ToolSpec(name="swaptool", version="1", release_url="file:///nowhere", archives={key: "x"},
@@ -178,7 +175,7 @@ def swapping(data):
         os.chmod(tool, 0o755)
     return digest
 pinnedbin.sha256 = swapping
-pinnedbin.main(spec, ["-c", "echo verified"], unavailable_exit=3)
+pinnedbin.main(spec, [], unavailable_exit=3)
 PY
 if python3 -c 'import os, sys; sys.exit(os.execve not in os.supports_fd)'; then
   d=$(case_dir swap)

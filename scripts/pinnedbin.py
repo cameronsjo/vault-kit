@@ -114,7 +114,7 @@ def refuse_open_ancestors(directory):
 
     directory must already be resolved (no symlinks). Each level must belong to you or root,
     and be writable by its owner alone unless it is sticky, like /tmp: there others cannot
-    rename what is yours.
+    rename what is yours. It reads owner and mode only, so a macOS ACL that grants more is not seen.
     """
     for level in [directory, *directory.parents]:
         info = level.stat()
@@ -261,7 +261,12 @@ def main(spec, argv, unavailable_exit):
         raise SystemExit(0)
     try:
         # By descriptor where possible: path is looked up again by exec, the descriptor is not.
-        os.execve(fd if fd is not None and EXEC_BY_FD else path, [path, *argv], os.environ)
+        by_fd = fd is not None and EXEC_BY_FD
+        if by_fd:
+            # A close-on-exec descriptor cannot be run through an interpreter, which is how an
+            # amd64 container on an arm64 host starts the pinned build (binfmt_misc).
+            os.set_inheritable(fd, True)
+        os.execve(fd if by_fd else path, [path, *argv], os.environ)
     except OSError as error:  # exit 2, never 1: callers read 1 as findings
         print(f"{spec.name} wrapper: could not run {path} ({error}). Nothing was run.", file=sys.stderr)
         raise SystemExit(2)
