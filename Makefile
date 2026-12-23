@@ -1,4 +1,4 @@
-.PHONY: setup check secrets deny-range check-initialized indexes merge-log refresh retrieval retrieval-setup retrieval-teardown test-retrieval install-hooks uninstall-hooks test-hooks test-install test-engine-update test-init test-tripwire test-md-outline test-vale test-prose test prose engine-update render-skills obsidian-skills test-obsidian-skills
+.PHONY: setup check secrets deny-range check-initialized indexes merge-log refresh retrieval retrieval-setup retrieval-teardown test-retrieval install-hooks uninstall-hooks test-hooks test-install test-engine-update test-init test-tripwire test-md-outline test-vale test-prose test test-except-init prose engine-update render-skills obsidian-skills test-obsidian-skills
 # The repository virtualenv (.venv, gitignored, made by make setup) when scripts/venv-python
 # says it is safe to run (untracked, not a symlink; a worktree falls back to the primary
 # checkout's), else python3. Override with PYTHON=<interpreter>; check-staged.py passes its
@@ -102,7 +102,10 @@ test-env:
 	bash scripts/test-env.sh $(PYTHON) scripts/test-test-env.py
 test-obsidian-skills:
 	bash scripts/test-env.sh bash scripts/test-obsidian-skills.sh
-test: test-env test-hooks test-install test-engine-update test-init test-tripwire test-md-outline test-vale test-prose test-obsidian-skills
+TEST_SUITES := test-env test-hooks test-install test-engine-update test-init test-tripwire test-md-outline test-vale test-prose test-obsidian-skills
+test: $(TEST_SUITES)
+# CI runs test-init in a step of its own, the only one of the two that gets the tripwire secret.
+test-except-init: $(filter-out test-init,$(TEST_SUITES))
 
 # Needs npm QMD installed; not part of `make test`. VAULT_KIT_TEST_SEMANTIC=1 adds the embedding leg.
 test-retrieval:

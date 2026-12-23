@@ -15,6 +15,9 @@ scanned:
                                                                  else HEAD when cwd is a repo
   range     commits $SECRETS_BASE..HEAD (CI)                     policy from SECRETS_BASE
 
+A change could also edit this scanner. So check-staged.py runs HEAD's copy of it on the staged
+snapshot, and CI runs the base commit's copy over the range, each besides the change's own.
+
 When the policy commit lacks a file (a first commit, or SECRETS_BASE empty, which scans all
 history reachable from HEAD), the template defaults apply: gitleaks's default rules and no
 ignored findings. A changed `.gitleaks.toml` or `.gitleaksignore` therefore takes effect
