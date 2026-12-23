@@ -141,6 +141,70 @@ else:
     print("FAIL: a platform with no pin resolved"); raise SystemExit(1)
 PY
 
+echo "--- what runs is the file that was hashed, even when a cache ancestor is swapped in between"
+# The fixture "release" is a script, so running it by descriptor also covers a binary the kernel
+# starts through an interpreter (binfmt_misc), which needs the descriptor to survive exec. The
+# swap happens inside the hash call: vault-kit/ is renamed away and a planted tree takes its
+# place, as another user could do in a shared directory above the cache.
+cat > "$tmp/swap.py" <<'PY'
+import hashlib, os, sys
+sys.path.insert(0, "scripts")
+import pinnedbin
+cache, mode = sys.argv[1], sys.argv[2]
+tool = f"{cache}/vault-kit/swaptool-1/swaptool"
+os.makedirs(os.path.dirname(tool), mode=0o700)
+os.chmod(f"{cache}/vault-kit", 0o700)
+with open(tool, "w") as script:
+    script.write("#!/bin/sh\necho verified\n")
+os.chmod(tool, 0o755)
+key = pinnedbin.platform_key()
+spec = pinnedbin.ToolSpec(name="swaptool", version="1", release_url="file:///nowhere", archives={key: "x"},
+                          pins={key: {"archive": "0", "binary": hashlib.sha256(open(tool, "rb").read()).hexdigest()}},
+                          env_prefix="TESTSWAP", version_args=("--version",), version_output="x", install_hint="")
+os.environ["XDG_CACHE_HOME"] = cache
+if mode == "no-fd":  # a platform, like macOS, that cannot exec an open file
+    pinnedbin.EXEC_BY_FD = False
+real = pinnedbin.sha256
+def swapping(data):
+    digest = real(data)
+    if mode == "swap":
+        os.rename(f"{cache}/vault-kit", f"{cache}/moved")
+        os.makedirs(os.path.dirname(tool))
+        with open(tool, "w") as planted:
+            planted.write("#!/bin/sh\necho planted\n")
+        os.chmod(tool, 0o755)
+    return digest
+pinnedbin.sha256 = swapping
+pinnedbin.main(spec, [], unavailable_exit=3)
+PY
+if python3 -c 'import os, sys; sys.exit(os.execve not in os.supports_fd)'; then
+  d=$(case_dir swap)
+  out=$(python3 "$tmp/swap.py" "$d/cache" swap 2>&1); rc=$?
+  [ "$rc" -eq 0 ] && [ "$out" = verified ] || { echo "FAIL: after a swap, wanted the verified binary to run, got rc=$rc: $out"; fail=1; }
+  [ -d "$d/cache/moved" ] || { echo "FAIL: the swap case did not swap anything"; fail=1; }
+else
+  echo "SKIP: swap between hash and exec (this platform cannot exec an open file)"
+fi
+
+echo "--- without exec by descriptor, a cache ancestor another user could write is refused"
+d=$(case_dir ancestor); chmod 777 "$d"
+out=$(python3 "$tmp/swap.py" "$d/cache" no-fd 2>&1); rc=$?
+expect "writable cache ancestor" 2 "$rc" "$out" "chmod go-w"
+d=$(case_dir ancestor-sticky); chmod 1777 "$d"
+out=$(python3 "$tmp/swap.py" "$d/cache" no-fd 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ "$out" = verified ] || { echo "FAIL: a sticky ancestor was refused, rc=$rc: $out"; fail=1; }
+# A symlink in the path is resolved once: the check covers the directories really used, and
+# the run does not follow the link again.
+d=$(case_dir ancestor-link); mkdir "$d/open" "$d/open/cache" && chmod 777 "$d/open" && ln -s open/cache "$d/link"
+out=$(python3 "$tmp/swap.py" "$d/link" no-fd 2>&1); rc=$?
+expect "writable ancestor behind a symlink" 2 "$rc" "$out" "chmod go-w"
+
+echo "--- a cached binary that is a symlink is refused"
+d=$(case_dir binlink); mkdir -p "$d/cache/vault-kit/vale-3.24.0" && chmod 700 "$d/cache/vault-kit" "$d/cache/vault-kit/vale-3.24.0"
+ln -s /bin/sh "$d/cache/vault-kit/vale-3.24.0/vale"
+err=$(vale "$d" --version 2>&1 >/dev/null); rc=$?
+expect "symlinked cached binary" 2 "$rc" "$err" "is not a plain file"
+
 echo "--- the genuine release resolves and runs"
 out=$(env -u VALE_BIN python3 scripts/vale --version 2>"$tmp/genuine.err"); rc=$?
 if [ "$rc" -eq 0 ]; then

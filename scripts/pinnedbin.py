@@ -7,6 +7,10 @@ Resolution order, the same for every tool:
      package-manager build differs legitimately.
   2. A verified copy under ${XDG_CACHE_HOME:-$HOME/.cache}/vault-kit/<name>-<version>/,
      re-hashed on every run. The cache directories must be yours and not writable by others.
+     The file is opened once: that open file is hashed and then executed, so swapping a
+     directory above it in between changes nothing. Where the platform cannot execute an open
+     file (macOS), every directory above the cache must instead be one only you or root can
+     change (see refuse_open_ancestors).
   3. A download of the pinned release archive, verified before it is parsed; the binary is
      read from it in memory and verified again before it is written.
 
@@ -31,6 +35,7 @@ import urllib.request
 
 UNAVAILABLE, INTEGRITY = "unavailable", "integrity"
 DOWNLOAD_SCHEMES = ("https://", "http://", "file://")
+EXEC_BY_FD = os.execve in os.supports_fd  # fexecve: Linux and the BSDs, not macOS
 INTEGRITY_NOTE = "Refusing to run it. Do not retry; report it."
 
 
@@ -104,9 +109,27 @@ def make_private_dirs(directory):
         os.chmod(level, 0o700)
 
 
-def refuse_shared(path, kind="directory"):
+def refuse_open_ancestors(directory):
+    """Refuse a directory whose own path, up to /, someone else could rename or replace.
+
+    directory must already be resolved (no symlinks). Each level must belong to you or root,
+    and be writable by its owner alone unless it is sticky, like /tmp: there others cannot
+    rename what is yours. It reads owner and mode only, so a macOS ACL that grants more is not seen.
+    """
+    for level in [directory, *directory.parents]:
+        info = level.stat()
+        if info.st_uid not in (0, os.getuid()):
+            raise Refusal(INTEGRITY, f"cache ancestor {level} belongs to another user, who could swap the "
+                                     "binary. Set XDG_CACHE_HOME to a directory of your own, then retry.")
+        if info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
+            raise Refusal(INTEGRITY, f"cache ancestor {level} is writable by others, so another user could "
+                                     f"swap the binary. Run `chmod go-w {level}` if it is yours, or set "
+                                     "XDG_CACHE_HOME to a private directory, then retry.")
+
+
+def refuse_shared(path, kind="directory", info=None):
     """A cache path someone else can write could swap the binary between hash and exec."""
-    info = path.lstat()
+    info = info or path.lstat()
     plain = stat.S_ISDIR(info.st_mode) if kind == "directory" else stat.S_ISREG(info.st_mode)
     if stat.S_ISLNK(info.st_mode) or not plain:
         raise Refusal(INTEGRITY, f"cache path {path} is not a plain {kind}. {INTEGRITY_NOTE}")
@@ -175,31 +198,57 @@ def resolve_override(spec, override):
     return override
 
 
-def resolve(spec):
+def open_verified(spec, key, binary):
+    """Open the cached binary once, check it, and return the descriptor holding what was hashed."""
+    refuse_shared(binary, kind="file")  # a symlink or a FIFO gets its message before the open
+    fd = os.open(binary, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        refuse_shared(binary, kind="file", info=os.fstat(fd))
+        with open(fd, "rb", closefd=False) as handle:
+            found = sha256(handle.read())
+        if found != spec.pins[key]["binary"]:
+            raise Refusal(INTEGRITY, f"checksum mismatch for cached {binary}: expected "
+                                     f"{spec.pins[key]['binary']}, got {found}. Refusing to run it. "
+                                     f"Delete {binary.parent} to download a fresh copy.")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def resolve_open(spec):
+    """(path, descriptor) of the binary to run; descriptor is None for an operator's *_BIN."""
     override = spec.env("BIN")
     if override:
-        return resolve_override(spec, override)
+        return resolve_override(spec, override), None
     key = target(spec)
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "vault-kit"
+    # Resolved once, so a symlink on the way to the cache is not followed again later.
+    base = Path(os.path.realpath(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"))
+    cache = base / "vault-kit"
     binary = cache / f"{spec.name}-{spec.version}" / spec.name
     make_private_dirs(binary.parent)
+    if not EXEC_BY_FD:
+        refuse_open_ancestors(base)
     refuse_shared(cache)
     refuse_shared(binary.parent)
     if not binary.is_file():
         download(spec, key, binary)
-    refuse_shared(binary, kind="file")
-    found = sha256(binary.read_bytes())
-    if found != spec.pins[key]["binary"]:
-        raise Refusal(INTEGRITY, f"checksum mismatch for cached {binary}: expected "
-                                 f"{spec.pins[key]['binary']}, got {found}. Refusing to run it. "
-                                 f"Delete {binary.parent} to download a fresh copy.")
-    return str(binary)
+    return str(binary), open_verified(spec, key, binary)
+
+
+def resolve(spec):
+    """The verified binary's path. Only main's own exec is tied to the bytes that were hashed;
+    a caller that runs this path later opens it again."""
+    path, fd = resolve_open(spec)
+    if fd is not None:
+        os.close(fd)
+    return path
 
 
 def main(spec, argv, unavailable_exit):
     """Resolve, then print the path (--vault-resolve) or exec the binary with argv."""
     try:
-        path = resolve(spec)
+        path, fd = resolve_open(spec)
     except Refusal as refusal:
         print(f"{spec.name} wrapper: {refusal}", file=sys.stderr)
         raise SystemExit(unavailable_exit if refusal.kind == UNAVAILABLE else 2)
@@ -211,7 +260,13 @@ def main(spec, argv, unavailable_exit):
         print(path)
         raise SystemExit(0)
     try:
-        os.execv(path, [path, *argv])
+        # By descriptor where possible: path is looked up again by exec, the descriptor is not.
+        by_fd = fd is not None and EXEC_BY_FD
+        if by_fd:
+            # A close-on-exec descriptor cannot be run through an interpreter, which is how an
+            # amd64 container on an arm64 host starts the pinned build (binfmt_misc).
+            os.set_inheritable(fd, True)
+        os.execve(fd if by_fd else path, [path, *argv], os.environ)
     except OSError as error:  # exit 2, never 1: callers read 1 as findings
         print(f"{spec.name} wrapper: could not run {path} ({error}). Nothing was run.", file=sys.stderr)
         raise SystemExit(2)
