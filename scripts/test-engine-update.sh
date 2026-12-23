@@ -248,6 +248,14 @@ run --ref v0.0.42 --source "$src" >/dev/null 2>&1; expect "skip exit with the fi
 expect "a skipped file that exists is left alone" "name: mine" "$(cat "$workflow")"
 g checkout -q -- scripts/engine-fixture.txt && g rm -qf "$workflow" && g commit -q -m "drop workflow"
 
+# A skipped path is never written, so this vault ignoring or linking it cannot stop an update.
+cp .gitignore "$tmp/gitignore" && printf '.github/\n' >> .gitignore && g add -A && g commit -q -m "ignore .github"
+run --ref v0.0.42 --source "$src" >/dev/null 2>&1; expect "skip exit when the vault ignores the path" 0 $?
+g checkout -q -- scripts/engine-fixture.txt
+cp "$tmp/gitignore" .gitignore && mkdir linked && ln -s linked .github && g add -A && g commit -q -m "link .github"
+run --ref v0.0.42 --source "$src" >/dev/null 2>&1; expect "skip exit when the vault links the directory" 0 $?
+g checkout -q -- scripts/engine-fixture.txt && g rm -q .github && g commit -q -m "unlink .github" && rmdir linked
+
 echo "--- [engine] skip accepts only paths that are safe to omit, spelled exactly"
 for bad in "['scripts/check-staged.py']" "['.githooks/pre-commit']" "['Makefile']" "['scripts']" "['.github/workflows/CHECK.yml']" \
     "['./$workflow']" "['.github']" "['*']" "'$workflow'" "[1]"; do
@@ -256,10 +264,10 @@ for bad in "['scripts/check-staged.py']" "['.githooks/pre-commit']" "['Makefile'
   grep -qF "[engine] skip" <<<"$err" || { echo "FAIL: skip = $bad refusal does not name the key: $err"; fail=1; }
   expect "skip = $bad copied nothing" "engine v3-local" "$(cat scripts/engine-fixture.txt)"
 done
-for bad in "engine = 1\n$base_toml" "$base_toml\n\n[engine]\nskpi = ['$workflow']"; do
+for bad in "engine = 1\n$base_toml" "skip = ['$workflow']\n$base_toml" "# caf\351 [engine]\n$base_toml" "$base_toml\n\n[engine]\nskpi = ['$workflow']"; do
   printf '%b\n' "$bad" > vault.toml && g add -A && g commit -q -m "bad engine table"
   err=$(run --ref v0.0.42 --source "$src" 2>&1 >/dev/null); expect "bad [engine] table exit" 2 $?
-  grep -qF "[engine]" <<<"$err" || { echo "FAIL: a bad [engine] table was not named: $err"; fail=1; }
+  grep -qE '\[engine\]|not UTF-8' <<<"$err" || { echo "FAIL: a bad [engine] table was not named: $err"; fail=1; }
 done
 printf '%s\n' "$base_toml" > vault.toml && g add -A && g commit -q -m "no skip"
 run --ref v0.0.42 --source "$src" >/dev/null 2>&1; expect "no skip exit" 0 $?

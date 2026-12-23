@@ -75,3 +75,7 @@ Actor: claude-code/session_01TifugPguziNWCBgj4C6LWR. `skills/` gains the seven A
 ## [2026-12-23] maintenance | Document running a vault without CI
 
 Actor: claude-code/session_01TifugPByx9bYhAdDNPYR5v. `wiki/runbooks/standards-checks.md` gains a Without CI section: how to opt out of the workflow with `[engine] skip` in `vault.toml`, what the vault loses, and the range-check commands to run by hand. Evidence: cameronsjo/vault-kit#16; `make test-engine-update` covers the skip and its refusals; the three range commands exit 0 on this branch. Gaps: no real vault has opted out yet.
+
+## [2026-12-23] maintenance | Correct the empty-base note for the range checks
+
+Actor: claude-code/session_01TifugPByx9bYhAdDNPYR5v. `wiki/runbooks/standards-checks.md`: an empty `SECRETS_BASE` scans all history only in the two `make` commands; `check-history.py` refuses it. Evidence: a review of cameronsjo/vault-kit#16 ran `check-history.py --base ""` and it exited 2. Gaps: none.

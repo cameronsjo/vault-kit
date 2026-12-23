@@ -196,7 +196,9 @@ def materialize(repo, dest):
                 os.chmod(target, 0o755)
 
 
-def read_manifest(clone):
+def read_manifest(clone, skip):
+    """The manifest's paths, each checked. A path in skip is checked in the source only: it is
+    never written, so how this vault holds it does not matter."""
     manifest = clone / "engine.manifest"
     if manifest.is_symlink() or not manifest.is_file():
         refuse("engine.manifest is missing from that ref (or is not a regular file)")
@@ -216,7 +218,7 @@ def read_manifest(clone):
             refuse(f"{where}: {entry} has a symlink component in the source")
         if not (clone / rel).is_file():
             refuse(f"{where}: {entry} is not a regular file in that ref")
-        if has_symlink_component(ROOT, rel):
+        if rel not in skip and has_symlink_component(ROOT, rel):
             refuse(f"{where}: {entry} has a symlink component in this vault")
         if hidden_by_name(rel):
             refuse(f"{where}: {entry} would be hidden from the review (bytecode, a native module, "
@@ -225,7 +227,7 @@ def read_manifest(clone):
             refuse(f"{where}: {entry} is not plain UTF-8 text (binary, terminal control, bidi, or "
                    "line separator characters) the review can read")
         paths.append(rel)
-    ignored = ignored_paths(paths)
+    ignored = ignored_paths([rel for rel in paths if rel not in skip])
     if ignored:
         refuse(f"would be hidden from the review: this vault's git ignores "
                f"{', '.join(sorted(map(str, ignored)))}")
@@ -286,7 +288,7 @@ def main():
             refuse(f"ref {args.ref} resolves to {head}, not --commit {args.commit}; "
                    "nothing was copied. Re-review the ref before updating.")
         print(f"engine-update: {args.ref} is commit {head}")
-        paths = read_manifest(clone)  # validates every path before anything is copied
+        paths = read_manifest(clone, skip)  # validates every path before anything is copied
         changed, added = 0, []
         for rel in paths:
             if rel in skip:

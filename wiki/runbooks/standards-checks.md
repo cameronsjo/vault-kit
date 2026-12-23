@@ -54,7 +54,7 @@ make secrets SECRETS_MODE=range
 make deny-range
 ```
 
-`SECRETS_BASE` takes only a full commit id, which `git merge-base` prints; a branch name is refused. An empty value scans all history reachable from `HEAD`. Each command exits 0 when it finds nothing.
+`SECRETS_BASE` takes only a full commit id, which `git merge-base` prints; a branch name is refused. With an empty value the two `make` commands scan all history reachable from `HEAD`, and `check-history.py` refuses to run. Each command exits 0 when it finds nothing.
 
 ## Verify the result
 

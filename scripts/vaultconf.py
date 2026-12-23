@@ -118,6 +118,10 @@ def _read_toml(path):
         raise SystemExit(f"{path}: not found; vault.toml is required at the vault root")
     except tomllib.TOMLDecodeError as error:
         raise SystemExit(f"{path}: invalid TOML: {error}")
+    except UnicodeDecodeError:
+        raise SystemExit(f"{path}: not UTF-8 text")
+    except OSError as error:
+        raise SystemExit(f"{path}: cannot be read ({error.strerror})")
 
 
 def deny_list(data, path):
@@ -142,6 +146,8 @@ ENGINE_SKIPPABLE = (".github/workflows/check.yml",)
 
 def engine_skip(data, path):
     """The [engine] skip list from parsed vault.toml data: exact paths from ENGINE_SKIPPABLE."""
+    if "skip" in data:
+        raise SystemExit(f"{path}: skip must sit under an [engine] line, not at the top level")
     table = data.get("engine", {})
     if not isinstance(table, dict):
         raise SystemExit(f"{path}: [engine] must be a table")
