@@ -18,13 +18,36 @@ errors = validator.validate_git_paths(ROOT)
 if errors:
     raise SystemExit("\n".join(errors))
 
+
+
+def head_scripts(temp):
+    """HEAD's scripts/ written under temp, or None when HEAD has no scanner (a first commit).
+
+    A throwaway index, so the commit's own index is not touched, and no hooks: checking out a
+    path runs post-checkout.
+    """
+    if subprocess.run(["git", "rev-parse", "--verify", "--quiet", "HEAD"], cwd=ROOT,
+                      capture_output=True).returncode:
+        return None
+    # check_output: an unreadable HEAD stops the commit instead of looking like a first one.
+    if not subprocess.check_output(["git", "ls-tree", "HEAD", "--", "scripts/scan-secrets.py"], cwd=ROOT):
+        return None
+    tree = Path(temp) / "head"
+    tree.mkdir()
+    subprocess.run(["git", "-c", "core.hooksPath=/dev/null", f"--work-tree={tree}", "checkout", "--quiet",
+                    "HEAD", "--", "scripts"], cwd=ROOT, check=True,
+                   env={**os.environ, "GIT_INDEX_FILE": str(Path(temp) / "head-index")})
+    return tree / "scripts"
+
+
 with tempfile.TemporaryDirectory(prefix="vault-staged-") as temp:
     snapshot, policy = Path(temp) / "snapshot", Path(temp) / "policy"
     # The scan policy (.gitleaks.toml, .gitleaksignore) comes from HEAD, not from the
     # snapshot: a commit must not be able to silence its own findings. A first commit has no
-    # HEAD, so the template defaults apply.
-    subprocess.run([sys.executable, "scripts/scan-secrets.py", "export-policy", "HEAD", str(policy)],
-                   cwd=ROOT, check=True)
+    # HEAD, so the template defaults apply. The scanner comes from HEAD for the same reason.
+    reviewed = head_scripts(temp)
+    scanner = str((reviewed or ROOT / "scripts") / "scan-secrets.py")
+    subprocess.run([sys.executable, scanner, "export-policy", "HEAD", str(policy)], cwd=ROOT, check=True)
     subprocess.run(["git", "checkout-index", "--all", f"--prefix={snapshot}/"], cwd=ROOT, check=True)
     print("Checking the staged snapshot (not unstaged files).", flush=True)
     # The snapshot is exactly the staged index, so check-vault.py's redaction scan and a
@@ -36,6 +59,14 @@ with tempfile.TemporaryDirectory(prefix="vault-staged-") as temp:
     deny_from = [f"DENY_FROM={head_toml}"] if head_toml.is_file() else []
     # The snapshot has no .venv, so pass this interpreter on: as PYTHON for the Makefile, and
     # first on PATH for the scripts and tools the check starts.
+    if reviewed:
+        # First, before anything from the snapshot runs. make check below scans again with the
+        # staged scanner, so a change to it is exercised before it is committed.
+        print("Scanning the staged snapshot for secrets with HEAD's scanner.", flush=True)
+        result = subprocess.run([sys.executable, scanner, "dir"], cwd=snapshot,
+                                env={**os.environ, "SECRETS_POLICY": str(policy)})
+        if result.returncode:
+            raise SystemExit(result.returncode)
     env = {**os.environ, "PATH": os.pathsep.join([os.path.dirname(sys.executable), os.environ.get("PATH", "")])}
     result = subprocess.run(["make", "check", f"PYTHON={sys.executable}", "SECRETS_MODE=dir", f"SECRETS_POLICY={policy}", *deny_from],
                             cwd=snapshot, env=env)

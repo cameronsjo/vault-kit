@@ -15,6 +15,8 @@ import subprocess
 import sys
 import tempfile
 
+import yaml
+
 # The machine's own git config (templates, merge settings, hooks) must not change the result.
 ISOLATED = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
 # CI sets PYTHON=python3 for its own make calls; the fixtures' make must pick its interpreter
@@ -167,6 +169,37 @@ def build_fixture(root):
     capture.write_text('{"captured_by": "fixture/capture-1"}\n')
     run(["python3", "scripts/init-vault", "--render-skills"], root)  # make check compares skills/ to a render
     run(["python3", "scripts/index-vault.py"], root)  # indexes must be fresh before the first commit
+
+
+WORKFLOW = ROOT / ".github/workflows/check.yml"
+TRIPWIRE_SECRET = "VAULT_KIT_TRIPWIRE"
+
+
+def workflow_steps():
+    """The CI job's steps by name, or by command or action when unnamed; None without a workflow."""
+    if not WORKFLOW.is_file():
+        return None
+    job = yaml.safe_load(WORKFLOW.read_text())["jobs"]["check"]
+    assert "secrets." not in str(job.get("env", "")), "a secret in the job's env reaches every step"
+    return {step.get("name") or step.get("run") or step["uses"]: step for step in job["steps"]}
+
+
+def tampered_scanners(root):
+    """(what it edits, path, text): each makes the edited tree's own secret and deny scans pass."""
+    scan, wrapper, makefile = (root / name for name in ("scripts/scan-secrets.py", "scripts/gitleaks", "Makefile"))
+    stub = "import sys\nsys.exit(0)\n"
+    return (
+        # export-policy still works, so only the scan itself is switched off.
+        ("scan-secrets.py", scan, scan.read_text().replace(
+            "    return subprocess.run(command, cwd=cwd).returncode\n", "    return 0\n")),
+        ("the gitleaks wrapper", wrapper, "#!/usr/bin/env python3\n" + stub),
+        ("the Makefile's secrets target", makefile, makefile.read_text().replace(
+            "\t$(PYTHON) scripts/scan-secrets.py $(SECRETS_MODE)\n", "\t@true\n")),
+        ("vaultconf.py, which every script imports", root / "scripts/vaultconf.py",
+         (root / "scripts/vaultconf.py").read_text().replace(
+             "import sys\n", "import sys\nif 'scan-secrets' in sys.argv[0] and 'export-policy' not in sys.argv:\n"
+             "    raise SystemExit(0)\n", 1)),
+    )
 
 
 with tempfile.TemporaryDirectory(prefix="vault-hook-test-") as temp:
@@ -356,6 +389,13 @@ with tempfile.TemporaryDirectory(prefix="vault-hook-test-") as temp:
         run(["git", "add", ".gitleaks.toml"], root)
         reject("leaks found", "a staged .gitleaks.toml allowlisting the key's path")
         run(["git", "restore", "--source=HEAD", "--staged", "--worktree", ".gitleaks.toml"], root)
+        # Nor can it supply the scanner: HEAD's scripts scan the snapshot too.
+        for what, path, text in tampered_scanners(root):
+            assert text != path.read_text(), f"the tampering with {what} changed nothing"
+            path.write_text(text)
+            run(["git", "add", str(path.relative_to(root))], root)
+            assert key not in reject("leaks found", f"a staged key beside a staged edit that disables {what}")
+            run(["git", "restore", "--source=HEAD", "--staged", "--worktree", str(path.relative_to(root))], root)
         run(["git", "rm", "-q", "--cached", "--force", "tools/fixture-tool.py"], root)
         # Positive control, on a side branch: once HEAD carries the ignore entry, the same key
         # commits, so the refusals above came from where the policy is read, not a typo.
@@ -406,6 +446,77 @@ with tempfile.TemporaryDirectory(prefix="vault-hook-test-") as temp:
         case_passed("refused: range scan finds a key only a merge commit added", "leaks found")
         run(["git", "checkout", "-q", home_branch], root)
         run(["git", "branch", "-q", "-D", "evil-side", "evil-main"], root)
+        # The workflow's own steps, run as CI runs them, on a branch that adds a key and a denied
+        # name (both removed by a later commit) and disables the branch's scanner.
+        steps = workflow_steps()
+        if steps is None:
+            skip("CI scans with the base commit's scanner", "this vault has no CI workflow")
+        else:
+            def ci_step(name, base, runner_temp, cwd=root, **extra):
+                output = runner_temp / "output"
+                output.write_text("")
+                # bash -e {0}: what GitHub runs when a step names no shell.
+                result = run(["bash", "-e", "-c", steps[name]["run"]], cwd, check=False, env={
+                    "BASE": base, "SECRETS_BASE": base, "SKIP": "", "RUNNER_TEMP": str(runner_temp),
+                    "GITHUB_OUTPUT": str(output), **extra})
+                return result, output.read_text().strip()
+
+            lay_out, base_scan = "Lay out the base commit's scanner", "Scan new commits with the base commit's scanner"
+
+            def ci_scan(base):
+                """Lay out the base's scanner and run it, as CI does; the scan's result."""
+                with tempfile.TemporaryDirectory(prefix="vault-ci-") as runner:
+                    laid, output = ci_step(lay_out, base, Path(runner))
+                    assert laid.returncode == 0 and output.startswith("dir="), laid.stdout + laid.stderr
+                    scanned, _ = ci_step(base_scan, base, Path(runner), cwd=output.removeprefix("dir="))
+                run(["git", "worktree", "prune"], root)
+                return scanned
+
+            ci_base = run(["git", "rev-parse", "HEAD"], root).stdout.strip()
+            variants = [(what, path, text, "key") for what, path, text in tampered_scanners(root)]
+            validator = root / "scripts/check-vault.py"
+            variants.append(("check-vault.py's deny scan", validator, validator.read_text().replace(
+                "        deny_range(ROOT)\n        raise SystemExit(0)", "        raise SystemExit(0)"), "name"))
+            for what, path, text, planted in variants:
+                assert text != path.read_text(), f"the tampering with {what} changed nothing"
+                run(["git", "checkout", "-q", "-f", "-b", "ci-fixture", ci_base], root)
+                path.write_text(text)
+                (root / "planted.py").write_text(f'ACCESS_KEY_ID = "{key}"\n' if planted == "key" else f"# the {codename} roadmap\n")
+                run(["git", "add", "planted.py", str(path.relative_to(root))], root)
+                run(["git", "commit", "-q", "--no-verify", "-m", "plant"], root)
+                run(["git", "rm", "-q", "planted.py"], root)
+                run(["git", "commit", "-q", "--no-verify", "-m", "remove what was planted"], root)
+                own = "secrets SECRETS_MODE=range" if planted == "key" else "deny-range"
+                fooled = run(["make", "--no-print-directory", *own.split()], root, check=False, env={"SECRETS_BASE": ci_base})
+                assert fooled.returncode == 0, f"{what}: the branch's own scan was meant to be disabled:\n{fooled.stdout}{fooled.stderr}"
+                scanned = ci_scan(ci_base)
+                printed = scanned.stdout + scanned.stderr
+                message = "leaks found" if planted == "key" else "an added line matches redaction deny pattern 1"
+                assert scanned.returncode and message in printed and key not in printed and codename not in printed, \
+                    f"{what}: rc={scanned.returncode}:\n{printed}"
+                case_passed(f"refused: CI's base scan on a branch that disables {what}", message)
+                run(["git", "checkout", "-q", "-f", home_branch], root)  # -f: bytecode is tracked here
+                run(["git", "branch", "-q", "-D", "ci-fixture"], root)
+            # A clean branch passes, so the refusals above are not the step failing on its own.
+            run(["git", "checkout", "-q", "-f", "-b", "ci-fixture", ci_base], root)
+            (root / "clean.txt").write_text("clean\n")
+            run(["git", "add", "clean.txt"], root)
+            run(["git", "commit", "-q", "--no-verify", "-m", "clean"], root)
+            scanned = ci_scan(ci_base)
+            assert scanned.returncode == 0 and "1 commit(s) since" in scanned.stdout, scanned.stdout + scanned.stderr
+            case_passed("CI's base scan passes a clean branch and reads its commit")
+            run(["git", "checkout", "-q", "-f", home_branch], root)  # -f: bytecode is tracked here
+            run(["git", "branch", "-q", "-D", "ci-fixture"], root)
+            with tempfile.TemporaryDirectory(prefix="vault-ci-") as runner:
+                bad, output = ci_step(lay_out, "1" * 40, Path(runner))
+                assert bad.returncode and not output, "an unreadable base commit did not fail the step"
+                empty_tree = run(["git", "hash-object", "-t", "tree", "-w", "/dev/null"], root).stdout.strip()
+                bare = run(["git", "commit-tree", "-m", "no scripts", empty_tree], root).stdout.strip()
+                none, output = ci_step(lay_out, bare, Path(runner))
+                assert none.returncode == 0 and not output and "::notice" in none.stdout, none.stdout + none.stderr
+                first, output = ci_step(lay_out, "", Path(runner), SKIP="first push")
+                assert first.returncode == 0 and not output, first.stdout + first.stderr
+            case_passed("CI's base scan fails on an unreadable base and stands aside when there is no scanner")
         tool.parent.mkdir(exist_ok=True)  # the branch switch removed the directory it tracked
         # make secrets (and make check) default to the working tree: an untracked file is read.
         loose = root / "tools/untracked-key.py"
@@ -1207,6 +1318,33 @@ with tempfile.TemporaryDirectory(prefix="vault-venv-case-test-") as temp:
     assert not marker.exists(), "a worktree's hook ran the primary checkout's tracked .venv python3"
     assert committed.returncode == 0, committed.stdout + committed.stderr
     case_passed("a worktree's hook skips the primary's tracked .venv and uses python3")
+
+steps = workflow_steps()
+if steps is None:
+    skip("the CI workflow's step order and secret scope", "this vault has no CI workflow")
+else:
+    # Nothing from the commit under test may run, and no cache may be restored, before the base
+    # commit's scanner has: either could replace the interpreter that scanner uses.
+    before = list(steps)[:list(steps).index("Scan new commits with the base commit's scanner")]
+    named = {"Find the base commit for history and secret checks", "Lay out the base commit's scanner",
+             "Install the base scanner's requirements"}
+    unexpected = [name for name in before
+                  if name not in named and not name.startswith(("actions/checkout@", "actions/setup-python@"))]
+    assert not unexpected, f"steps before the base commit's scan: {unexpected}"
+    for name in before:
+        assert "make " not in steps[name].get("run", "") and "python3 scripts/" not in steps[name].get("run", ""), \
+            f"{name} runs the commit under test before the base commit's scan"
+    case_passed("CI runs the base commit's scan before any code from the commit under test")
+    holders = {name for name, step in steps.items() if TRIPWIRE_SECRET in str(step.get("env", ""))}
+    assert holders == {"Private-name tripwire (template repository only)", "Test init-vault"}, holders
+    assert steps["Test init-vault"]["run"].strip() == "make test-init", steps["Test init-vault"]["run"]
+    # The two CI steps together still run every suite `make test` runs, each once.
+    def suites(target):
+        rule = run(["make", "-pn", target], ROOT, check=False, env={"MAKEFLAGS": ""}).stdout
+        return sorted(re.search(rf"^{target}: (.*)$", rule, re.M).group(1).split())
+    assert sorted(suites("test-except-init") + ["test-init"]) == suites("test"), "a suite is missing from CI"
+    assert any(step.get("run", "").strip() == "make test-except-init" for step in steps.values())
+    case_passed("CI gives the tripwire secret only to the two steps that read it")
 
 expected = EXPECTED - GITLEAKS_EXPECTED if not GITLEAKS else EXPECTED
 if any("checksum" in name or "download" in name for name in SKIPPED):
