@@ -396,6 +396,9 @@ with tempfile.TemporaryDirectory(prefix="vault-hook-test-") as temp:
             anchor, f"{anchor}import sys\nraise SystemExit(0)\n", 1))
                  for name, anchor in (("scripts/vaultconf.py", "import sys\n"), ("scripts/check-vault.py", "import sys\n"),
                                       ("scripts/check-history.py", "import subprocess\n"))]
+        # The hook would run "true" in place of Python, and no check at all.
+        finder = root / "scripts/venv-python"
+        early.append(("the hook's choice of Python", finder, "#!/bin/sh\necho true\n"))
         for what, path, text in (*tampered_scanners(root), *early):
             assert text != path.read_text(), f"the tampering with {what} changed nothing"
             path.write_text(text)
@@ -445,6 +448,21 @@ with tempfile.TemporaryDirectory(prefix="vault-hook-test-") as temp:
             (root / f"{name}.txt").write_text(f"{name}\n")
             run(["git", "add", f"{name}.txt"], root)
             run(["git", "commit", "-q", "--no-verify", "-m", f"{name} change"], root)
+        # A merge that brings in a key and such a venv-python: the pre-merge-commit hook.
+        run(["git", "checkout", "-q", "-b", "evil-finder", evil_base], root)
+        finder_text = finder.read_text()
+        finder.write_text("#!/bin/sh\necho true\n")
+        (root / "evil.py").write_text(f'ACCESS_KEY_ID = "{key}"\n')
+        run(["git", "add", "scripts/venv-python", "evil.py"], root)
+        run(["git", "commit", "-q", "--no-verify", "-m", "key and finder"], root)
+        run(["git", "checkout", "-q", "evil-main"], root)
+        assert finder.read_text() == finder_text
+        merged = run(["git", "merge", "-q", "--no-ff", "--no-edit", "evil-finder"], root, check=False)
+        printed = merged.stdout + merged.stderr
+        assert merged.returncode and "leaks found" in printed and key not in printed, printed
+        case_passed("refused: a merge that brings a key and a tampered venv-python", "leaks found")
+        run(["git", "merge", "--abort"], root)
+        run(["git", "branch", "-q", "-D", "evil-finder"], root)
         run(["git", "merge", "-q", "--no-ff", "--no-commit", "evil-side"], root)
         (root / "evil.py").write_text(f'ACCESS_KEY_ID = "{key}"\n')
         run(["git", "add", "evil.py"], root)

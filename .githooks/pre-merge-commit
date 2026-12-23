@@ -20,6 +20,13 @@ if [ -n "$chain" ] && [ -x "$chain/$hook" ]; then
 fi
 # The repository virtualenv from `make setup` when scripts/venv-python finds a safe one
 # (untracked, not a symlink, or the primary checkout's from a worktree), else python3 on PATH.
-py=$(sh scripts/venv-python 2>/dev/null || true)
+# HEAD's copy of that script, because the proposed commit could make its own name a program
+# that checks nothing. A first commit has no HEAD, so it uses its own.
+if git rev-parse --verify --quiet HEAD >/dev/null; then
+	finder=$(git cat-file blob HEAD:scripts/venv-python 2>/dev/null || true)
+else
+	finder=$(cat scripts/venv-python 2>/dev/null || true)
+fi
+py=$(sh -c "$finder" 2>/dev/null || true)
 [ -n "$py" ] || py=python3
 exec "$py" scripts/check-staged.py
