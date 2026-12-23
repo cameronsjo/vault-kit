@@ -26,13 +26,35 @@ The vault's rules are enforced in code, in three places: `make` targets you run 
 | Prose (advisory) | `make prose [FILES=...]` | Vale with the `vaultkit` style, whose rules come from `wiki/system/writing.md`: unproven claims (`should work`), filler phrases, and sentences past about 35 words. Warnings never fail a run; the page writer fixes them in pages they changed. The Vale binary is pinned and SHA-256-verified like gitleaks; a mismatch fails. `raw/` and `wiki/log.md` are never linted. CI lints the pages a change touches and writes the count to the run summary. |
 | Initialization | `make check-initialized` | `vault.toml` names the vault. It fails on the unconfigured template. |
 | Tests | `make test` | The history rules below, `install-discovery`, `engine-update`, `init-vault`, `scripts/tripwire`, `scripts/md-outline`, the pinned Vale wrapper, `make prose`, and `scripts/obsidian-skills`, each against throwaway fixtures. |
-| CI | `.github/workflows/check.yml` | `make check`, `make check-initialized` in an instance, the history check, a secret scan and a deny scan of new commits, the prose check on changed pages, and `make test`, on every pull request and every push to `main`. |
+| CI | `.github/workflows/check.yml` | `make check`, `make check-initialized` in an instance, the history check, a secret scan and a deny scan of new commits, the prose check on changed pages, and `make test`, on every pull request and every push to `main`. A vault can leave it out; see [Without CI](#without-ci). |
 
 ## Source and history
 
 The staged hook and CI reject changes to existing `raw/` captures. They require `wiki/log.md` to keep its old bytes and append a dated entry whenever `raw/`, `wiki/`, or the agent contract changes. Install the hooks with `make setup`.
 
 When two branches both append to the log, merge the default branch into yours. If Git reports no conflict, stop. Otherwise resolve every conflicted file except the log and generated indexes, then run `make merge-log && make indexes`, add the results, and append one entry saying how you resolved any page by hand.
+
+## Without CI
+
+A vault that does not use GitHub Actions can drop the workflow: set `skip = [".github/workflows/check.yml"]` under `[engine]` in `vault.toml`, delete the file, and commit both. `make engine-update` then stops restoring it, and `make test` runs without it.
+
+The vault loses its only check that a contributor cannot skip:
+
+- Nothing repeats the history, secret and deny-range checks after a `git commit --no-verify`, or for a clone where nobody ran `make setup`.
+- Nothing reads commit messages for denied names. The hook reads staged files and path names only.
+- Nothing runs `make test` or the prose check on a change unless a person does.
+
+Run the range checks by hand before each merge to `main`, on the branch to be merged:
+
+```bash
+git fetch origin main
+export SECRETS_BASE=$(git merge-base origin/main HEAD)
+python3 scripts/check-history.py --base "$SECRETS_BASE" --head HEAD
+make secrets SECRETS_MODE=range
+make deny-range
+```
+
+`SECRETS_BASE` takes only a full commit id, which `git merge-base` prints; a branch name is refused. An empty value scans all history reachable from `HEAD`. Each command exits 0 when it finds nothing.
 
 ## Verify the result
 

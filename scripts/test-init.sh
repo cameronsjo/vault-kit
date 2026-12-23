@@ -35,7 +35,10 @@ g() { git -c user.name=fixture -c user.email=fixture@example.invalid -c commit.g
 # vault.toml says template = false and would make init exit 3), and never reads vault content.
 copy() {
   mkdir -p "$1"
-  (cd "$repo" && { grep -v -e '^#' -e '^[[:space:]]*$' engine.manifest; printf '%s\n' .gitignore .gitleaks.toml; } |
+  # A vault that opted out of the CI workflow ([engine] skip) has none to copy. The fixture
+  # opts out too, so the nested run below finds a tree that matches its own vault.toml.
+  local skip; skip=$(cd "$repo" && python3 scripts/vaultconf.py --engine-skip) || return 1
+  (cd "$repo" && { grep -v -e '^#' -e '^[[:space:]]*$' engine.manifest | grep -vxF -e "${skip:-#}"; printf '%s\n' .gitignore .gitleaks.toml; } |
     tr '\n' '\0' | tar --null -T - -cf -) | tar -xf - -C "$1" || return 1
   cat > "$1/vault.toml" <<'TOML'
 # Synthetic template-mode vault.toml for scripts/test-init.sh.
@@ -48,6 +51,7 @@ root_env = ""
 [redaction]
 deny = []
 TOML
+  [ -z "$skip" ] || printf '\n[engine]\nskip = [%s]\n' "$(sed 's/.*/"&",/' <<<"$skip")" >> "$1/vault.toml"
   page() { printf -- '---\ntype: Fixture\ntitle: %s\ndescription: %s\nstatus: draft\n---\n# %s\n\nSynthetic fixture page.\n' "$2" "$3" "$2" > "$1"; }
   page "$1/AGENTS.md" "Fixture agents" "Synthetic agent instructions."
   ln -s AGENTS.md "$1/CLAUDE.md"

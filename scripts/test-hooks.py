@@ -4,7 +4,7 @@
 The fixture repo is built entirely inside a temp dir: the engine files are copied from this
 checkout and every vault page is synthesized here, so the test never reads real vault content.
 """
-import vaultconf  # noqa: F401  (toolchain preflight: Python and PyYAML, before anything else)
+import vaultconf  # (toolchain preflight: Python and PyYAML, before anything else)
 import os
 from pathlib import Path
 import platform
@@ -142,7 +142,10 @@ def page_text(title, description, body):
 
 def build_fixture(root):
     """Copy only the engine, then synthesize a minimal valid vault around it."""
+    skip = vaultconf.load_engine_skip(ROOT)  # a vault that opted out of CI has no workflow to copy
     for name in (ROOT / "engine.manifest").read_text().split():
+        if name in skip:
+            continue
         target = root / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / name, target)

@@ -115,6 +115,10 @@ tag_manifest v0.0.40 'scripts/latin1.sh\n'
 # A ref whose .gitattributes selects a filter driver the developer has configured.
 printf '* filter=fixture-smudge\n' > .gitattributes && printf 'engine v4\n' > scripts/engine-fixture.txt && g add -Af
 tag_manifest v0.0.41 'scripts/engine-fixture.txt\n'
+# The CI workflow an [engine] skip entry leaves out, beside an engine file it does not.
+mkdir -p .github/workflows && printf 'name: from the engine\n' > .github/workflows/check.yml
+printf 'engine v5\n' > scripts/engine-fixture.txt && g rm -q --cached .gitattributes && rm .gitattributes && g add -Af
+tag_manifest v0.0.42 '.github/workflows/check.yml\nscripts/engine-fixture.txt\n'
 v1_commit=$(g rev-parse 'v0.0.1^{commit}')
 
 # --- fixture vault: a git repo with the real script and a stub `make check`
@@ -228,6 +232,39 @@ expect "v0.0.41 exit" 0 "$rc"
 [ ! -e "$marker" ] || { echo "FAIL: a filter driver selected by the fetched .gitattributes ran"; fail=1; }
 expect "v0.0.41 wrote the raw blob" "engine v4" "$(cat scripts/engine-fixture.txt)"
 g checkout -q -- scripts/engine-fixture.txt
+
+echo "--- [engine] skip leaves the CI workflow out, says so, and still updates the rest"
+base_toml=$(cat vault.toml)
+workflow=.github/workflows/check.yml
+set_skip() { printf '%s\n\n[engine]\nskip = %s\n' "$base_toml" "$1" > vault.toml; g add -A; g commit -q -m "skip $1"; }
+set_skip "['$workflow']"
+out=$(run --ref v0.0.42 --source "$src" 2>&1); expect "skip exit" 0 $?
+[ ! -e "$workflow" ] || { echo "FAIL: a skipped workflow was added"; fail=1; }
+grep -qxF "skipped $workflow ([engine] skip in vault.toml)" <<<"$out" || { echo "FAIL: the skip was not reported: $out"; fail=1; }
+expect "an unskipped file still updates" "engine v5" "$(cat scripts/engine-fixture.txt)"
+g checkout -q -- scripts/engine-fixture.txt
+mkdir -p .github/workflows && printf 'name: mine\n' > "$workflow" && g add -A && g commit -q -m "own workflow"
+run --ref v0.0.42 --source "$src" >/dev/null 2>&1; expect "skip exit with the file present" 0 $?
+expect "a skipped file that exists is left alone" "name: mine" "$(cat "$workflow")"
+g checkout -q -- scripts/engine-fixture.txt && g rm -qf "$workflow" && g commit -q -m "drop workflow"
+
+echo "--- [engine] skip accepts only paths that are safe to omit, spelled exactly"
+for bad in "['scripts/check-staged.py']" "['.githooks/pre-commit']" "['Makefile']" "['scripts']" "['.github/workflows/CHECK.yml']" \
+    "['./$workflow']" "['.github']" "['*']" "'$workflow'" "[1]"; do
+  set_skip "$bad"
+  err=$(run --ref v0.0.42 --source "$src" 2>&1 >/dev/null); expect "skip = $bad exit" 2 $?
+  grep -qF "[engine] skip" <<<"$err" || { echo "FAIL: skip = $bad refusal does not name the key: $err"; fail=1; }
+  expect "skip = $bad copied nothing" "engine v3-local" "$(cat scripts/engine-fixture.txt)"
+done
+for bad in "engine = 1\n$base_toml" "$base_toml\n\n[engine]\nskpi = ['$workflow']"; do
+  printf '%b\n' "$bad" > vault.toml && g add -A && g commit -q -m "bad engine table"
+  err=$(run --ref v0.0.42 --source "$src" 2>&1 >/dev/null); expect "bad [engine] table exit" 2 $?
+  grep -qF "[engine]" <<<"$err" || { echo "FAIL: a bad [engine] table was not named: $err"; fail=1; }
+done
+printf '%s\n' "$base_toml" > vault.toml && g add -A && g commit -q -m "no skip"
+run --ref v0.0.42 --source "$src" >/dev/null 2>&1; expect "no skip exit" 0 $?
+expect "without a skip the workflow is added" "name: from the engine" "$(cat "$workflow")"
+rm -r .github && g checkout -q -- scripts/engine-fixture.txt
 
 echo "--- this repository's own engine.manifest stays inside the engine locations"
 python3 - "$repo" <<'PY' || { echo "FAIL: engine.manifest lists a path engine-update would refuse"; fail=1; }

@@ -10,6 +10,9 @@ location: scripts/, templates/skills/, .vale/styles/vaultkit/, .githooks/pre-com
 Makefile, requirements-dev.txt or engine.manifest, compared case-insensitively. Anything
 else (vault.toml, AGENTS.md, wiki/, .claude/, .mcp.json, .envrc, ...) is refused.
 
+A path in this vault's `[engine] skip` (vault.toml) is neither added nor overwritten, and is
+reported as skipped. Only the CI workflow may be listed; any other entry is refused.
+
 Vale config is the one engine file something reads without being run: editor plugins load
 .vale.ini and its styles as soon as they are on disk. So the fetched .vale.ini and rule
 files must pass this vault's own allowlist (vaultconf.vale_errors) before anything is
@@ -23,7 +26,7 @@ stops. It runs nothing from the fetched ref: review the diff, then run
 `make render-skills && make check` yourself.
 
 Exit codes: 0 updated; 2 usage error or refusal (dirty tree, unsafe manifest path,
---commit mismatch); 3 the ref could not be fetched.
+a bad [engine] table, --commit mismatch); 3 the ref could not be fetched.
 """
 import sys
 # Importing vaultconf would write scripts/__pycache__/, which the dirty-tree check then
@@ -257,6 +260,11 @@ def main():
             print(f"  {path}", file=sys.stderr)
         raise SystemExit(2)
 
+    try:
+        skip = {Path(name) for name in vaultconf.load_engine_skip(ROOT)}
+    except SystemExit as error:
+        refuse(f"{error}; nothing was copied")
+
     with tempfile.TemporaryDirectory(prefix="vault-kit-engine-") as temp:
         repo, clone = Path(temp) / "git", Path(temp) / "src"
         # --no-checkout: a checkout runs any smudge or process filter the developer has
@@ -281,6 +289,9 @@ def main():
         paths = read_manifest(clone)  # validates every path before anything is copied
         changed, added = 0, []
         for rel in paths:
+            if rel in skip:
+                print(f"skipped {rel} ([engine] skip in vault.toml)")
+                continue
             fetched_file, dest = clone / rel, ROOT / rel
             existed = dest.exists()
             if existed and dest.read_bytes() == fetched_file.read_bytes() \

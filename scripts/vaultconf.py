@@ -92,7 +92,7 @@ def safe_write(root, path, text):
 
 
 def load(root=None):
-    """Return {template, name, title, scope, root_env, deny} from vault.toml."""
+    """Return {template, name, title, scope, root_env, deny, engine_skip} from vault.toml."""
     path = Path(root or ROOT) / "vault.toml"
     data = _read_toml(path)
     deny = deny_list(data, path)
@@ -107,6 +107,7 @@ def load(root=None):
     if config["name"] and not config["root_env"]:
         config["root_env"] = derive_root_env(config["name"])
     config["deny"] = deny
+    config["engine_skip"] = engine_skip(data, path)
     return config
 
 
@@ -131,6 +132,36 @@ def deny_list(data, path):
 def load_deny(path):
     """The deny list of another copy of vault.toml (HEAD's, or a range base's)."""
     return deny_list(_read_toml(path), path)
+
+
+# The engine files a vault may leave out with [engine] skip. Nothing else in the engine runs
+# the CI workflow. The hooks, scripts/ and the Makefile must never be listed here: skipping one
+# would freeze a check at an old version, or drop it.
+ENGINE_SKIPPABLE = (".github/workflows/check.yml",)
+
+
+def engine_skip(data, path):
+    """The [engine] skip list from parsed vault.toml data: exact paths from ENGINE_SKIPPABLE."""
+    table = data.get("engine", {})
+    if not isinstance(table, dict):
+        raise SystemExit(f"{path}: [engine] must be a table")
+    unknown = sorted(set(table) - {"skip"})
+    if unknown:
+        raise SystemExit(f"{path}: [engine] has unknown key {', '.join(unknown)}; only skip is defined")
+    skip = table.get("skip", [])
+    if not isinstance(skip, list) or any(not isinstance(p, str) for p in skip):
+        raise SystemExit(f"{path}: [engine] skip must be a list of path strings")
+    refused = [p for p in skip if p not in ENGINE_SKIPPABLE]
+    if refused:
+        raise SystemExit(f"{path}: [engine] skip may list only {', '.join(ENGINE_SKIPPABLE)}, "
+                         f"not {', '.join(map(repr, refused))}")
+    return skip
+
+
+def load_engine_skip(root=None):
+    """The [engine] skip list alone, so another problem in vault.toml cannot stop a caller."""
+    path = Path(root or ROOT) / "vault.toml"
+    return engine_skip(_read_toml(path), path)
 
 
 def compile_deny(deny, path="vault.toml"):
@@ -535,5 +566,9 @@ if __name__ == "__main__":
     elif sys.argv[1:] == ["--template"]:
         # CI steps that differ between the template and an instance branch on this.
         print("true" if load()["template"] else "false")
+    elif sys.argv[1:] == ["--engine-skip"]:
+        # One path per line, for shell callers that copy the files engine.manifest lists.
+        for skipped in load_engine_skip():
+            print(skipped)
     else:
-        raise SystemExit("usage: vaultconf.py --check-initialized | --template")
+        raise SystemExit("usage: vaultconf.py --check-initialized | --template | --engine-skip")
