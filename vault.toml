@@ -6,6 +6,12 @@ title = ""       # display title
 scope = ""       # one phrase naming what the vault covers
 root_env = ""    # env var holding the vault path; empty derives <NAME_UPPER_SNAKE>_ROOT
 
+# Uncomment both lines when this vault does not use GitHub Actions, then delete the file: make
+# engine-update stops restoring it. Read wiki/runbooks/standards-checks.md first for what you
+# lose. No other engine file can be skipped.
+# [engine]
+# skip = [".github/workflows/check.yml"]
+
 [redaction]
 # Python regexes, matched case-insensitively against every tracked non-binary file
 # except this one. make check names a hit by path, line and pattern number (from 1),

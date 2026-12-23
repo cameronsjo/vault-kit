@@ -71,3 +71,11 @@ Actor: claude-code/93d41cc1-e50e-4cf8-954d-27bd586ee6c0 (source review). `wiki/f
 ## [2026-11-30] maintenance | Vendor Obsidian's official skills
 
 Actor: claude-code/session_01TifugPguziNWCBgj4C6LWR. `skills/` gains the seven Agent Skills from obsidianmd/obsidian-skills tag `1.2.3` (`a53f5910cd68`), copied by the new `scripts/obsidian-skills` and pinned in `scripts/obsidian-skills.lock.json`. `AGENTS.md` names them and says the vault's link rule wins over `obsidian-markdown`'s wikilinks. `wiki/runbooks/standards-checks.md` lists the new drift check and test suite. Evidence: `make check` and `make test` pass; `make test-obsidian-skills` goes red when the rename, the link rewrite, the tag check or the stale-file removal is removed. Gaps: no vault has installed one with `install-discovery --include` yet; upstream's skills assume Obsidian's own conventions in places beyond links (for example, properties and tags), which this vault does not check.
+
+## [2026-12-23] maintenance | Document running a vault without CI
+
+Actor: claude-code/session_01TifugPByx9bYhAdDNPYR5v. `wiki/runbooks/standards-checks.md` gains a Without CI section: how to opt out of the workflow with `[engine] skip` in `vault.toml`, what the vault loses, and the range-check commands to run by hand. Evidence: cameronsjo/vault-kit#16; `make test-engine-update` covers the skip and its refusals; the three range commands exit 0 on this branch. Gaps: no real vault has opted out yet.
+
+## [2026-12-23] maintenance | Correct the empty-base note for the range checks
+
+Actor: claude-code/session_01TifugPByx9bYhAdDNPYR5v. `wiki/runbooks/standards-checks.md`: an empty `SECRETS_BASE` scans all history only in the two `make` commands; `check-history.py` refuses it. Evidence: a review of cameronsjo/vault-kit#16 ran `check-history.py --base ""` and it exited 2. Gaps: none.
