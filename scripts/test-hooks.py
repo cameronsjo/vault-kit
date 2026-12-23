@@ -180,8 +180,9 @@ def workflow_steps():
     if not WORKFLOW.is_file():
         return None
     job = yaml.safe_load(WORKFLOW.read_text())["jobs"]["check"]
-    assert "secrets." not in str(job.get("env", "")), "a secret in the job's env reaches every step"
-    return {step.get("name") or step.get("run") or step["uses"]: step for step in job["steps"]}
+    steps = {step.get("name") or step.get("run") or step["uses"]: step for step in job["steps"]}
+    assert len(steps) == len(job["steps"]), "two CI steps share a name"
+    return steps
 
 
 def tampered_scanners(root):
@@ -390,12 +391,23 @@ with tempfile.TemporaryDirectory(prefix="vault-hook-test-") as temp:
         reject("leaks found", "a staged .gitleaks.toml allowlisting the key's path")
         run(["git", "restore", "--source=HEAD", "--staged", "--worktree", ".gitleaks.toml"], root)
         # Nor can it supply the scanner: HEAD's scripts scan the snapshot too.
-        for what, path, text in tampered_scanners(root):
+        # These would end the hook itself, with success, if it loaded them before that scan.
+        early = [(f"the hook, from {name}", root / name, (root / name).read_text().replace(
+            anchor, f"{anchor}import sys\nraise SystemExit(0)\n", 1))
+                 for name, anchor in (("scripts/vaultconf.py", "import sys\n"), ("scripts/check-vault.py", "import sys\n"),
+                                      ("scripts/check-history.py", "import subprocess\n"))]
+        for what, path, text in (*tampered_scanners(root), *early):
             assert text != path.read_text(), f"the tampering with {what} changed nothing"
             path.write_text(text)
             run(["git", "add", str(path.relative_to(root))], root)
             assert key not in reject("leaks found", f"a staged key beside a staged edit that disables {what}")
             run(["git", "restore", "--source=HEAD", "--staged", "--worktree", str(path.relative_to(root))], root)
+        shadow = root / "scripts/tempfile.py"
+        shadow.write_text("raise SystemExit(0)\n")
+        run(["git", "add", "scripts/tempfile.py"], root)
+        reject("leaks found", "a staged key beside a scripts/ file that shadows a standard module")
+        run(["git", "rm", "-q", "--cached", "--force", "scripts/tempfile.py"], root)
+        shadow.unlink()
         run(["git", "rm", "-q", "--cached", "--force", "tools/fixture-tool.py"], root)
         # Positive control, on a side branch: once HEAD carries the ignore entry, the same key
         # commits, so the refusals above came from where the policy is read, not a typo.
@@ -1337,6 +1349,8 @@ else:
     case_passed("CI runs the base commit's scan before any code from the commit under test")
     holders = {name for name, step in steps.items() if TRIPWIRE_SECRET in str(step.get("env", ""))}
     assert holders == {"Private-name tripwire (template repository only)", "Test init-vault"}, holders
+    # Counted over the whole file, so a use outside a step's env (workflow, job, run, with) shows.
+    assert len(re.findall(r"\$\{\{[^}]*\bsecrets\b", WORKFLOW.read_text())) == len(holders), "a secret is used elsewhere"
     assert steps["Test init-vault"]["run"].strip() == "make test-init", steps["Test init-vault"]["run"]
     # The two CI steps together still run every suite `make test` runs, each once.
     def suites(target):

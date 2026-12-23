@@ -90,6 +90,7 @@ jobs:
           # A worktree at HEAD, so the scripts see the commits under test, holding only the
           # base commit's scripts/.
           dir="${RUNNER_TEMP}/base-scanner"
+          git worktree prune  # a kept checkout can still list the last run's worktree
           git worktree add --quiet --no-checkout --detach "${dir}" HEAD
           git -C "${dir}" checkout --quiet "${BASE}" -- scripts requirements-dev.txt
           echo "dir=${dir}" >> "$GITHUB_OUTPUT"
